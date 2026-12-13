@@ -513,7 +513,7 @@ test("a failed holdout points the next attempt to an approved behavior without r
   assert.match(draft.findings.join(" "), /behavior specified by AC-2/);
   assert.doesNotMatch(draft.findings.join(" "), /AC-1|secret-canary/);
   const prompt = await text((await json(result.automaticFollowUp.directImplementationStatus)).promptPath);
-  assert.match(prompt, /behavior specified by AC-2/);
+  assert.match(prompt, /behavior specified by AC-2.*Review the implementation against the approved specification/);
   assert.match(prompt, /\[AC-2\] SHOULD use a short message/);
   assert.doesNotMatch(prompt, /secret-canary/);
 });

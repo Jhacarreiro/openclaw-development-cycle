@@ -57,6 +57,7 @@ export function buildFollowUpPlan(input: {
     "",
     ...tasks,
     ...(input.verificationTasks || []).map((task, i) => `${tasks.length + i + 1}. ${task}`),
+    ...(input.verificationTasks?.length ? ["Check these findings against the preserved branch first. Keep existing fixes and address only the items still outstanding."] : []),
     "",
     "## Remaining issue details and acceptance criteria",
     "",
@@ -115,8 +116,13 @@ export function createFollowUp(deps: FollowUpDeps) {
     const issueNumbers = [...new Set([...(source?.followUp?.issues || []), ...(delivery?.issues || [])]
       .map((issue: any) => Number(issue?.number)).filter((n: number) => Number.isInteger(n) && n > 0))];
     if (!delivery?.ok || !pullRequestNumber || !branch) return { ok: false as const, error: "followup_source_has_no_delivery_pull_request" };
-    const verificationTasks: string[] = source.verificationRecheckedAt && Array.isArray(source.verificationTasks)
-      ? source.verificationTasks : [];
+    // A recheck can produce a task after the draft's issues were created.
+    // Later attempts start with the original plan, so keep these tasks in the
+    // lineage even when a follow-up stops and all generic issues have closed.
+    const verificationTasks = [...new Set<string>([
+      ...(Array.isArray(source.followUp?.verificationTasks) ? source.followUp.verificationTasks : []),
+      ...(source.verificationRecheckedAt && Array.isArray(source.verificationTasks) ? source.verificationTasks : []),
+    ])];
     if (!issueNumbers.length && !verificationTasks.length) return { ok: false as const, error: "followup_source_has_no_issues" };
     const generation = Number(source?.followUp?.generation || 0) + 1;
     if (generation > repositoryDeliveryConfig.followUpMaxGenerations) {

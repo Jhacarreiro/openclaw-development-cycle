@@ -59,7 +59,9 @@ A successful refresh leaves the run in `closed_partial` and records
 and disputed findings as tasks, including locations and details. Dismissed
 findings and nits are excluded. Explicit `start_followup` adds the saved tasks
 to the open issues on that draft. A verified task can remain after a generic
-review issue was closed. No automatic launch or extra remote write occurs
+review issue was closed. Later partial deliveries retain those tasks across
+generations, once per distinct task. Check against the current branch and
+keep any fixes already made. No automatic launch or extra remote write occurs
 during recheck.
 
 Eligible failed implementations and review non-convergence can use the existing

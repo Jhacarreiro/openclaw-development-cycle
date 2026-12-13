@@ -259,7 +259,7 @@ test("application rate-limit review prose cannot cancel progress; incomplete rev
 
 // A local repository adapter commits the draft and reports the same PR on
 // publication, verification refresh and issue lookup.
-async function useDraftAdapter(ctx, issueState = "OPEN") {
+async function useDraftAdapter(ctx, issueState = "OPEN", existingBranch = "") {
   await writeFile(join(ctx.root, "delivery-runner.sh"), `#!/usr/bin/env node
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
@@ -271,7 +271,7 @@ if (req.operation !== "issues" && git("status", "--porcelain")) {
   git("commit", "-qm", "draft");
 }
 const commit = git("rev-parse", "HEAD");
-const branch = git("branch", "--show-current");
+const branch = ${JSON.stringify(existingBranch)} || git("branch", "--show-current");
 const pullRequest = { number:7, url:"https://example.invalid/pull/7", state:"OPEN", headRefOid:commit, headRefName:branch };
 const issues = [{number:11,title:"Finish review",body:"Review remaining work",url:"https://example.invalid/issues/11",state:${JSON.stringify(issueState)}}];
 process.stdout.write(JSON.stringify({ok:true, commit, branch, pullRequest, issues}));
@@ -315,7 +315,7 @@ async function checkContinuation(t, label, partial, continued) {
 }
 
 test("recheck requires a complete verifier document bound to the preserved attempt and PR", async t => {
-  const ctx = await setup(t,"verification-refresh");
+  const ctx = await setup(t,"verification-refresh", process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN);
   await useDraftAdapter(ctx);
   const { outputPath } = await preservedAttempt(ctx,{ reviewVerification:"incomplete" });
   await stoppedState(ctx);
@@ -347,6 +347,25 @@ test("recheck requires a complete verifier document bound to the preserved attem
   assert.equal(continued.followUp.pullRequest.number,7);
   assert.deepEqual(continued.followUp.issues, []);
   await checkContinuation(t, "current", partial, continued);
+
+  // The verifier task has no corresponding open issue. Interrupt this first
+  // follow-up on a later commit before it addresses the original finding.
+  await useDraftAdapter(ctx, "CLOSED", continued.followUp.branch);
+  const retry = { ...ctx, runId: continued.runId, checkout: outputPath, launched: continued,
+    params: { ...ctx.params, runId: continued.runId, projectRoot: outputPath } };
+  const again = await preservedAttempt(retry);
+  await writeFile(join(again.outputPath, "additional.txt"), "more partial progress\n");
+  await stoppedState(retry);
+  const preserved = await reconcile(retry);
+  assert.equal(preserved.status.phase, "closed_partial");
+  const second = detailsOf(await ctx.tool.execute("second", { action:"start_followup", project:ctx.project, fromRunId:continued.runId }));
+  assert.equal(second.ok, true, second.error);
+  assert.equal(second.followUp.generation, 2);
+  assert.equal(second.followUp.pullRequest.number, 7);
+  assert.deepEqual(second.followUp.issues, []);
+  assert.notEqual(second.followUp.commit, continued.followUp.commit);
+  assert.equal(second.followUp.originalPlan, continued.followUp.originalPlan);
+  await checkContinuation(t, "second interruption", preserved, second);
 });
 
 test("resuming a published review failure validates and completes the same draft by default", async t => {

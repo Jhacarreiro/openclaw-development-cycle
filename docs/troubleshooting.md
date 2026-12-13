@@ -80,6 +80,22 @@ then call `resume_finalization` for the same project/run. The tool revalidates t
 
 Do not use this path for authentication failures, timeouts, build/test failures, real review findings, missing manifests, or changed output identity. Those remain fail-closed and require their normal recovery path.
 
+## A partial delivery has no active runner
+
+A run in `closed_partial` has finished its attempt. Read its status and check
+the delivery before starting more work.
+
+```text
+development_cycle action=status project=<project> runId=<partial-run>
+```
+
+1. Check `followUpRunId` first. If it is set, inspect that run to avoid
+   starting the same work twice.
+2. Check `repositoryDelivery.pullRequest` and `repositoryDelivery.branch`.
+   A local-only result has no remote PR to continue.
+3. Open the PR and inspect the outstanding issues. Keep the preserved checkout
+   clean and at the commit recorded in `repositoryDelivery.commit`.
+
 ## Notifications are skipped
 
 A notification requires:

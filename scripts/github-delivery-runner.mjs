@@ -161,20 +161,29 @@ if (baseline) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseline)) throw new Error("invalid_preserved_baseline");
   run("git", ["merge-base", "--is-ancestor", baseline, commit]);
 }
-// Releases before command baseline capture and unborn branches have no
-// snapshot. Include all commits not already tracked on the delivery remote.
-// With no origin refs this checks the full history, including root commits.
-const history = baseline ? [`${baseline}..${commit}`] : [commit, "--not", "--remotes=origin"];
-checkPaths(runRaw("git", ["log", "--root", "-m", "--full-history", "--no-renames",
-  "--format=", "--name-only", "-z", ...history, "--"]).split("\0").filter(Boolean));
-const findPullRequest = () => {
-  try {
-    const ref = targetBranch ? String(target.number) : prBranch;
-    return JSON.parse(run("gh", ["pr", "view", ref, "--json", "number,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository"]));
-  } catch {
-    return null;
-  }
-};
+function checkHistory(...range) {
+  checkPaths(runRaw("git", ["log", "--root", "-m", "--full-history", "--no-renames",
+    "--format=", "--name-only", "-z", ...range, "--"]).split("\0").filter(Boolean));
+}
+// The launch commit may already contain unpublished work. Cover both the
+// attempt and all commits outside origin's tracking refs, including roots
+// when upgrading an old run or working without any local origin references.
+if (baseline) checkHistory(`${baseline}..${commit}`);
+checkHistory(commit, "--not", "--remotes=origin");
+
+function findPullRequest() {
+  const fields = "number,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository";
+  if (targetBranch) return JSON.parse(run("gh", ["pr", "view", String(target.number), "--json", fields]));
+  // A branch lookup must distinguish an empty list from a CLI / network
+  // error. Check every open base before pushing to a shared head branch.
+  const list = JSON.parse(run("gh", ["pr", "list", "--head", prBranch, "--state", "all", "--limit", "100", "--json", fields]));
+  if (!Array.isArray(list) || list.length >= 100) throw new Error("delivery_pull_request_lookup_incomplete");
+  const open = list.filter(pr => pr.state === "OPEN");
+  if (open.length > 1 || list.some(pr => pr.headRefName !== prBranch || pr.isCrossRepository !== false ||
+      !Number.isSafeInteger(pr.number) || !["OPEN","CLOSED","MERGED"].includes(pr.state)) ||
+      (open.length && open[0].baseRefName !== req.baseBranch)) throw new Error("delivery_pull_request_ambiguous");
+  return open[0] || list[0] || null;
+}
 function checkFollowUp(pr, pushed = false) {
   if (!targetBranch) return;
   if (pr?.state !== "OPEN") throw new Error(`followup_pull_request_not_open:${prBranch}`);
@@ -206,6 +215,7 @@ holdPartial(beforePush);
 await pushWithGitHubToken(targetBranch ? `HEAD:refs/heads/${targetBranch}` : branch);
 
 const repository = run("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
+const draftNotice = "This draft preserves partial work. The approved scope, validation and review remain to be checked through the residual issues. Continue from this branch; do not treat preservation as validation.";
 let pullRequest = findPullRequest();
 checkFollowUp(pullRequest, true);
 if (!pullRequest || pullRequest.state === "CLOSED") {
@@ -218,7 +228,7 @@ if (!pullRequest || pullRequest.state === "CLOSED") {
       `Source phase: ${req.sourcePhase}`,
       "",
       req.classification === "partial"
-        ? "This draft preserves partial work. The approved scope, validation and review remain to be checked through the residual issues. Continue from this branch; do not treat preservation as validation."
+        ? draftNotice
         : "This PR is the materialized output of the supervised development cycle.",
     ].join("\n"));
     const url = run("gh", [
@@ -328,13 +338,24 @@ if (req.classification === "success" && pullRequest?.isDraft) {
 const closesIssues = (req.closesIssues || []).filter((number) => Number.isInteger(number) && number > 0);
 if (targetBranch && req.classification === "success") {
   const current = JSON.parse(run("gh", ["pr", "view", String(pullRequest.number), "--json", "body"]));
-  const closing = closesIssues.map((number) => `Closes #${number}`).join("\n");
+  // Update only the generated draft summary. A maintainer can replace the
+  // description or append review notes. Preserve those edits across retries.
+  const lines = String(current.body || "").split(/\r?\n/);
+  if (lines[0].startsWith("Development-cycle run: ") && lines[1] === "Classification: partial"
+    && lines[2]?.startsWith("Source phase: ") && lines[3] === "" && lines[4] === draftNotice) {
+    lines.splice(0, 5, `Development-cycle run: ${req.runId}`, "Classification: success",
+      `Source phase: ${req.sourcePhase}`, "", `Continues partial delivery from ${lines[0].slice("Development-cycle run: ".length)}.`);
+  }
+  const completion = `Completed by follow-up run ${req.runId}.`;
+  const closing = [...new Set(closesIssues)].map((number) => `Closes #${number}`).filter(line => !lines.includes(line));
+  const body = [lines.join("\n").trim(), lines.includes(completion) ? "" : completion, closing.join("\n")]
+    .filter(Boolean).join("\n\n");
   const bodyDir = await mkdtemp(join(tmpdir(), "development-cycle-pr-edit-"));
   const editPath = join(bodyDir, "edit.json");
   try {
     await writeFile(editPath, JSON.stringify({
       title: `${req.project}: delivery ${req.runId}`,
-      body: [String(current.body || "").trim(), `Completed by follow-up run ${req.runId}.`, closing].filter(Boolean).join("\n\n"),
+      body,
     }));
     run("gh", ["api", "-X", "PATCH", `repos/${repository}/pulls/${pullRequest.number}`, "--input", editPath]);
   } finally {

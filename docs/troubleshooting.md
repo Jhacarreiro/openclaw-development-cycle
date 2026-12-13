@@ -69,16 +69,57 @@ This is expected. Adapter exit, validation, and acceptance are separate stages. 
 
 ## Octopus produced output but contextual review says `No changes found to review`
 
-Run `reconcile` first. If and only if the cycle reports:
+Run `reconcile` first. Look for `reviewInfrastructureResumeEligible: true`
+in `review_infrastructure_failed` or in `closed_partial` after the cycle
+preserved the same attempt as a draft.
 
-```text
-phase: review_infrastructure_failed
-reviewInfrastructureResumeEligible: true
-```
-
-then call `resume_finalization` for the same project/run. The tool revalidates the exact Octopus attempt manifest, source repository, integration worktree, and expected run branch before returning to `implementation_delivered`. It persists recovery evidence and requires `run_final_validation` next.
+When eligible, call `resume_finalization` for the same project and run. The tool revalidates the exact Octopus attempt manifest, source repository, integration worktree, and expected run branch before returning to `implementation_delivered`. It persists recovery evidence and requires `run_final_validation` next.
 
 Do not use this path for authentication failures, timeouts, build/test failures, real review findings, missing manifests, or changed output identity. Those remain fail-closed and require their normal recovery path.
+
+## A partial delivery has no active runner
+
+A run in `closed_partial` has finished its attempt. Read its status and check
+the delivery before starting more work.
+
+```text
+development_cycle action=status project=<project> runId=<partial-run>
+```
+
+1. Check `followUpRunId` first. If it is set, inspect that run to avoid
+   starting the same work twice.
+2. Check `repositoryDelivery.pullRequest` and `repositoryDelivery.branch`.
+   A local-only result has no remote PR to continue.
+3. If `reviewInfrastructureResumeEligible` is true, use the recovery path
+   above to retry finalization on the existing output.
+4. Otherwise, inspect open issues and any saved `verificationTasks`. Keep the
+   checkout clean and at the commit recorded in `repositoryDelivery.commit`.
+
+When the draft is ready to continue, use the partial run as the source.
+Omit `runId` to let the cycle assign a new ID.
+
+```text
+development_cycle action=start_followup project=<project> fromRunId=<partial-run>
+```
+
+The new run starts at the preserved PR commit. Its work comes from the
+remaining issues and verified tasks, with the original approved plan as
+acceptance context. A successful follow-up
+updates the same PR, which still needs its normal review and checks.
+
+## A follow-up cannot start
+
+| Result | What to check |
+| --- | --- |
+| `followup_already_started` | Inspect the linked run using its returned `followUpRunId`. |
+| `followup_verification_incomplete` | Complete the original verification on the unchanged branch. Run `recheck_verification` with the original project and run ID, then start the follow-up explicitly. |
+| `followup_no_open_issues` | Check the current issue states and any saved verification tasks. Closing a generic review issue leaves confirmed tasks in place. |
+| `followup_delivered_checkout_dirty` | Inspect local changes and preserve any new work before reconciling the branch. |
+| `followup_delivered_checkout_moved` or `followup_pull_request_moved` | Compare the local and remote heads with the recorded commit. Ask the owner to reconcile unexpected changes. |
+| `followup_generation_limit` | Review the remaining scope and decide whether to approve a new cycle. |
+
+See [partial delivery and continuation](partial-delivery-recovery.md) for
+the verification evidence, recovery limits and manual stop policy.
 
 ## Notifications are skipped
 

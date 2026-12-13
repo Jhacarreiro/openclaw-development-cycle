@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { defaultValidationConfig, mergeValidationConfig, parseGitPorcelain, validationRuleMatches, type ValidationConfig } from "../core/validation-config.js";
 import { cleanId } from "../core/ids.js";
+import { factoryError, inspectFactoryCheckout, readContract, remainingTime, type FactoryContract, type FactoryCheckoutDeps } from "./factory-contract.js";
 import { captureCheckoutIdentity } from "../runtime/validation-evidence.js";
 import { execSupervisedCommand } from "../runtime/processes.js";
 import { readTextIfExists, excerpt, readJsonIfExists, execSummary } from "./files.js";
@@ -12,7 +13,7 @@ import type { createPinnedFs } from "./pinned-fs.js";
 import type { createOctopusOutput } from "./octopus-output.js";
 import type { createObserver } from "./observer.js";
 
-export interface FinalValidationDeps {
+export interface FinalValidationDeps extends FactoryCheckoutDeps {
   cycleRoot: string;
   wikiRoot: string;
   projectsWikiRoot: string;
@@ -35,7 +36,7 @@ export function createFinalValidation(deps: FinalValidationDeps) {
     const sourceProjectRoot = String(status?.projectRoot || "");
     const implementationRoot = effectiveImplementationRoot(status);
     const gitStatus = implementationRoot ? await execSummary("git", ["status", "--short", "--branch"], implementationRoot) : "implementation root not supplied";
-    const gitDiffStat = implementationRoot ? await execSummary("git", ["diff", "--stat"], implementationRoot) : "implementation root not supplied";
+    const gitDiffStat = implementationRoot ? await execSummary("git", ["diff", "--stat", ...(status.factory ? [status.factory.evaluation.base, "--"] : [])], implementationRoot) : "implementation root not supplied";
     const sessions = await collectObserverSessions(status || {});
     const files = (await readdir(dir).catch(() => [])).sort();
     const manifest: any[] = [];
@@ -212,9 +213,28 @@ export function createFinalValidation(deps: FinalValidationDeps) {
     const projectRoot = pinnedSourceProjectRoot?.realPath || requestedSourceProjectRoot;
     const implementationRoot = pinnedImplementationRoot?.realPath || requestedImplementationRoot;
     const validationRoot = pinnedImplementationRoot?.procPath || "";
-    const loaded = pinnedSourceProjectRoot
-      ? await loadProjectValidationConfig(project, status, { ...params, projectRoot: requestedSourceProjectRoot }, pinnedSourceProjectRoot)
-      : { config: defaultValidationConfig(), path: "default", rejectedValidationConfigPath: null, error: "project_root_not_trusted_git_checkout" };
+    let factoryContract: FactoryContract | undefined;
+    let beforeValidation: string | undefined;
+    const loadValidation = async () => {
+      if (!pinnedSourceProjectRoot) return { config: defaultValidationConfig(), path: "default", rejectedValidationConfigPath: null, error: "project_root_not_trusted_git_checkout" };
+      if (!status.factory) return loadProjectValidationConfig(project, status, { ...params, projectRoot: requestedSourceProjectRoot }, pinnedSourceProjectRoot);
+      try {
+        if (params.validationConfigPath || projectRoot !== status.projectRoot || !pinnedImplementationRoot) throw new Error("factory_input_changed");
+        factoryContract = await readContract(cycleRoot, status.factory);
+        remainingTime(status.factory, factoryContract);
+        // Only a new mechanical pass can refresh the native verification state.
+        const current = await deps.resolveOctopusAttemptOutput(status.projectRoot, status.implementationAttemptId);
+        if (!current.ok || current.outputPath !== status.outputPath || current.sourceCommit !== status.implementationOutputHandoff?.sourceCommit) {
+          throw new Error("factory_output_identity_mismatch");
+        }
+        status = { ...status, implementationOutputHandoff: current };
+        beforeValidation = (await inspectFactoryCheckout(status, factoryContract, validationRoot, deps)).fingerprint;
+        return { config: factoryContract.validation, path: "approved_factory_contract", rejectedValidationConfigPath: null, error: null };
+      } catch (error) {
+        return { config: defaultValidationConfig(), path: "approved_factory_contract", rejectedValidationConfigPath: null, error: factoryError(error) };
+      }
+    };
+    const loaded = await loadValidation();
     const config: ValidationConfig & { resolvedCommands?: string[] } = loaded.config;
     await mkdir(dir, { recursive: true });
     const stdoutPath = join(dir, "validation_stdout.log");
@@ -222,7 +242,8 @@ export function createFinalValidation(deps: FinalValidationDeps) {
     const resultPath = join(dir, "validation_result.json");
     const summaryPath = join(dir, "validation_summary.md");
     const failures: any[] = [];
-    if (loaded.error) failures.push({ check: "validationConfig", severity: "stop", reason: loaded.error });
+    if (loaded.error === "factory_review_blocked") failures.push({ check: "independentReview", severity: "revise", reason: loaded.error });
+    else if (loaded.error) failures.push({ check: "validationConfig", severity: "stop", reason: loaded.error });
     const commandResults: any[] = [];
     let preservedDiff: any = null;
 
@@ -238,10 +259,17 @@ export function createFinalValidation(deps: FinalValidationDeps) {
     if (rootStat?.isDirectory() && !loaded.error && config.preserveDiff !== false) preservedDiff = await preserveValidationDiff(dir, validationRoot, `validation-${reason}`);
 
     if (rootStat?.isDirectory() && !loaded.error) {
-      const validationCommands = await inferValidationCommands(validationRoot, config);
+      const normalCommands = await inferValidationCommands(validationRoot, config);
+      const validationCommands = factoryContract
+        ? [...new Set([...normalCommands, ...Object.values(factoryContract.policy.checks)])] : normalCommands;
       config.resolvedCommands = validationCommands;
       for (const command of validationCommands) {
-        const result = await execValidationCommand(String(command), validationRoot, Number(config.commandTimeoutMs || 900000));
+        let timeout = Number(config.commandTimeoutMs || 900000);
+        if (factoryContract) {
+          try { timeout = Math.min(timeout, remainingTime(status.factory, factoryContract)); }
+          catch { failures.push({ check: "timeBudget", severity: "stop", reason: "factory_time_limit" }); break; }
+        }
+        const result = await execValidationCommand(String(command), validationRoot, timeout);
         commandResults.push({ ...result, stdout: excerpt(result.stdout || "", 20000), stderr: excerpt(result.stderr || "", 20000) });
         if (!result.ok) failures.push({ check: "command", command, severity: "revise", reason: result.error || `command exited ${result.exitCode}`, exitCode: result.exitCode, timedOut: result.timedOut || false });
       }
@@ -252,14 +280,28 @@ export function createFinalValidation(deps: FinalValidationDeps) {
       failures.push(...await requiredOpenApiPathCheck(validationRoot, config.requiredOpenApiPaths || []));
     }
 
+    const criterionEvidence = factoryContract?.criteria.map(({ id, priority }) => {
+      const index = commandResults.findIndex(r => r.command === factoryContract!.policy.checks[id]);
+      return { id, priority, commandIndex: index >= 0 ? index : null, passed: index >= 0 ? commandResults[index].ok === true : null };
+    });
+    if (!loaded.error && criterionEvidence?.some(c => c.priority === "MUST" && c.passed !== true)) {
+      failures.push({ check: "mandatoryAcceptance", severity: "revise", reason: "factory_mandatory_checks_incomplete" });
+    }
     let validationEvidence: any = null;
     if (failures.length === 0) {
       try {
+        const { head, fingerprint } = factoryContract
+          ? await inspectFactoryCheckout(status, factoryContract, validationRoot, deps)
+          : await captureCheckoutIdentity(validationRoot);
+        if (factoryContract && fingerprint !== beforeValidation) {
+          throw new Error("factory_checkout_changed_during_validation");
+        }
         validationEvidence = {
+          ...(factoryContract ? { criterionEvidence, contractHash: status.factory.contractHash } : {}),
           attemptId: String(status?.correctionsAttemptId || status?.implementationAttemptId || ""),
           implementationRoot,
           generatedAt: new Date().toISOString(),
-          identity: await captureCheckoutIdentity(validationRoot),
+          identity: { head, fingerprint },
         };
       } catch (error: any) {
         failures.push({ check: "validationIdentity", severity: "stop", reason: String(error?.message || error) });
@@ -268,14 +310,22 @@ export function createFinalValidation(deps: FinalValidationDeps) {
     const stop = failures.some((f) => f.severity === "stop");
     const ok = failures.length === 0;
     const decision = ok ? "go" : stop ? "stop" : "revise";
-    const result = { ok, decision, reason, project, runId, generatedAt: new Date().toISOString(), projectRoot, outputPath: status?.outputPath || null, implementationRoot, validationEvidence, validationConfigPath: loaded.path, rejectedValidationConfigPath: loaded.rejectedValidationConfigPath || null, error: loaded.error || null, config, preservedDiff, commandResults, failures };
+    const result = { ok, decision, reason, project, runId, generatedAt: new Date().toISOString(), projectRoot, outputPath: status?.outputPath || null, implementationRoot, validationEvidence, validationConfigPath: loaded.path, rejectedValidationConfigPath: loaded.rejectedValidationConfigPath || null, error: loaded.error || null, config, preservedDiff, commandResults, criterionEvidence, failures };
     await saveJson(resultPath, result);
     await writeFile(stdoutPath, commandResults.map((r) => `# ${r.command}\n\n${r.stdout || ""}`).join("\n\n---\n\n"));
     await writeFile(stderrPath, commandResults.map((r) => `# ${r.command}\n\n${r.stderr || r.error || ""}`).join("\n\n---\n\n"));
     await writeFile(summaryPath, `# Mechanical final validation\n\nProject: ${project}\nRun: ${runId}\nReason: ${reason}\nDecision: ${decision}\nOK: ${ok}\nGenerated: ${result.generatedAt}\nConfig: ${loaded.path}\nRejected config: ${loaded.rejectedValidationConfigPath || "none"}${loaded.error ? `\nConfig error: ${loaded.error}` : ""}\n\n## Commands\n\n${commandResults.map((r) => `- ${r.ok ? "PASS" : "FAIL"}: ${r.command}${r.timedOut ? " (timed out)" : ""}`).join("\n") || "none"}\n\n## Failures\n\n${failures.length ? failures.map((f) => `- [${f.severity || "revise"}] ${f.check}: ${f.reason || f.path || f.command}`).join("\n") : "none"}\n\n## Preserved diff\n\n${preservedDiff ? `- worktree: ${preservedDiff.worktreePatch} (${preservedDiff.worktreeBytes} bytes)\n- index: ${preservedDiff.indexPatch} (${preservedDiff.indexBytes} bytes)` : "not preserved"}\n`);
     const phase = ok ? "external_validation_passed" : decision === "stop" ? "external_validation_stopped" : "external_validation_needs_revision";
     const nextAction = ok ? "Mechanical validation passed; human/AI final review may record go or close when appropriate." : decision === "stop" ? "Stop and report the validation blocker to the operator." : "Send delta-only corrections to Implementation or apply a minimal manual fix, then rerun run_final_validation.";
-    const next = await cycleStatus(dir, { phase, owner: "main", ok, validationEvidence, councilReviewSummary: "", councilReviewSynthesis: "", councilReviewNeedsCorrections: null, councilReviewAttempts: 0, councilDecision: null, councilReviewFindings: [], externalValidationDecision: decision, externalValidation: resultPath, validationSummary: summaryPath, validationStdout: stdoutPath, validationStderr: stderrPath, validationConfigPath: loaded.path, rejectedValidationConfigPath: loaded.rejectedValidationConfigPath || null, validationConfigError: loaded.error || null, nextAction });
+    const factoryNext = ok ? "Call evaluate_factory on the validated output."
+      : loaded.error === "factory_review_incomplete" ? "Complete the original verifier report, then call run_final_validation again."
+      : decision === "stop" ? "Inspect the validation blocker before continuing. Keep the approved scope and original checkout."
+      : "Inspect the failed checks. Use finalize_delivery to preserve the partial result and start_followup to continue a published draft.";
+    const factoryUpdate = status.factory ? {
+      factory: { ...status.factory, stage: ok ? "validated" : "validation_blocked", pending: undefined, evaluation: undefined, decision: undefined, decisionSource: undefined, revisionHash: undefined, error: undefined },
+      criterionEvidence: criterionEvidence || [], requiredMechanicalValidation: true, implementationOutputHandoff: status.implementationOutputHandoff,
+    } : {};
+    const next = await cycleStatus(dir, { ...factoryUpdate, phase, owner: "main", ok, validationEvidence, councilReviewSummary: "", councilReviewSynthesis: "", councilReviewNeedsCorrections: null, councilReviewAttempts: 0, councilDecision: null, councilReviewFindings: [], externalValidationDecision: decision, externalValidation: resultPath, validationSummary: summaryPath, validationStdout: stdoutPath, validationStderr: stderrPath, validationConfigPath: loaded.path, rejectedValidationConfigPath: loaded.rejectedValidationConfigPath || null, validationConfigError: loaded.error || null, nextAction: status.factory ? factoryNext : nextAction });
     return { ok, decision, project, runId, dir, phase: next.phase, validationResult: resultPath, validationSummary: summaryPath, validationStdout: stdoutPath, validationStderr: stderrPath, failures, commandResults: commandResults.map((r) => ({ command: r.command, ok: r.ok, exitCode: r.exitCode, timedOut: r.timedOut || false, durationMs: r.durationMs })), preservedDiff, rejectedValidationConfigPath: loaded.rejectedValidationConfigPath || null, validationConfigError: loaded.error || null, status: next };
     } finally {
       await pinnedImplementationRoot?.handle.close().catch(() => null);
@@ -283,5 +333,5 @@ export function createFinalValidation(deps: FinalValidationDeps) {
     }
   }
 
-  return { writeFinalValidationPack, loadProjectValidationConfig, runExternalFinalValidation };
+  return { writeFinalValidationPack, loadProjectValidationConfig, inferValidationCommands, runExternalFinalValidation };
 }

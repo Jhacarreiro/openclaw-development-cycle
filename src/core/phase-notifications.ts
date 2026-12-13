@@ -17,6 +17,7 @@ const MATERIAL_PHASES: Record<string, { icon: string; label: string; detail?: st
   external_validation_passed: { icon: "🧪", label: "Mechanical validation passed" },
   external_validation_needs_revision: { icon: "🧪", label: "Mechanical validation needs revision" },
   external_validation_stopped: { icon: "🛑", label: "Mechanical validation stopped" },
+  factory_evaluation_failed: { icon: "⚠️", label: "Factory evaluation needs attention" },
   council_validated: { icon: "✅", label: "Council review validated" },
   council_review_needs_corrections: { icon: "📝", label: "Council review needs corrections" },
   council_review_failed: { icon: "❌", label: "Council review failed" },

@@ -9,6 +9,7 @@ const RESTING_PHASES = new Set([
   "plan_ready_for_implementation",
   "implementation_waiting_human",
   "waiting_final_validation",
+  "factory_evaluation_failed",
   "merged",
   "closed",
   "closed_success",
@@ -21,6 +22,11 @@ export function runNeedsDriving(status: any, maxIdleMs: number, now: number) {
   // A follow-up linked before a restart rests in these phases until reconcile records and launches it.
   const unlaunchedFollowUp = status?.followUp && ["", "plan_ready_for_implementation"].includes(phase);
   if (RESTING_PHASES.has(phase) && !unlaunchedFollowUp) return false;
+  if (status?.factory && (phase === "external_validation_stopped" || phase === "council_review_waiting_human" ||
+      (phase === "council_review_needs_corrections" && status.councilDecision === "stop") ||
+      (phase === "council_review_failed" && status.councilReviewAttempts >= 2))) return false;
+  if (status?.factory?.stage === "awaiting_decision" && (!status.factory.evaluation?.automatic ||
+      status.pendingDecision?.status === "pending")) return false;
   // Eligible partial deliveries continue from their PR until linked or refused.
   if (phase === "closed_partial" && (!shouldAutoContinuePartialDelivery(status) || status?.followUpRunId || status?.followUpBlocked)) return false;
   const updatedAt = Date.parse(String(status?.updatedAt || ""));
@@ -37,7 +43,7 @@ export async function projectsWithRuns(runsRoot: string) {
 // nothing moved, so the driver measures idleness by this instead.
 function progressSignature(status: any) {
   return JSON.stringify([status?.phase, status?.nextAction, status?.failureClass, status?.followUpRunId, status?.implementationAttemptId,
-    status?.correctionsAttemptId, status?.externalValidation, status?.councilReviewSummary]);
+    status?.correctionsAttemptId, status?.factory?.stage, status?.externalValidation, status?.councilReviewSummary]);
 }
 
 // The project's latest run, if it still has something for reconcile to drive. Older runs of a project are

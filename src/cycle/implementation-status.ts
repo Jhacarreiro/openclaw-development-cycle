@@ -127,7 +127,9 @@ export function createImplementationStatus(deps: ImplementationStatusDeps) {
             : {
                 phase: "implementation_delivered",
                 owner: "main",
-                nextAction: "Run mechanical final validation, then council code review.",
+                nextAction: status.factory
+                  ? "Call run_final_validation and then evaluate_factory if the project checks pass."
+                  : "Run mechanical final validation, then council code review.",
                 ok: true,
                 implementationStdout: stdoutPath,
                 implementationStderr: stderrPath,

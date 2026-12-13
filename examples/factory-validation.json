@@ -1,0 +1,19 @@
+{
+  "commands": ["git diff --check", "npm test"],
+  "factory": {
+    "checks": {
+      "AC-1": "node --test tests/greeting-named.test.mjs",
+      "AC-2": "node --test tests/greeting-anonymous.test.mjs"
+    },
+    "allowedPaths": ["src/greeting.js", "src/home/"],
+    "risk": "standard",
+    "autoAccept": false,
+    "skipLowRiskCouncil": false,
+    "maxImplementations": 2,
+    "maxEvaluations": 3,
+    "maxElapsedSeconds": 14400,
+    "stageTimeoutSeconds": 600,
+    "minimumScore": 0.9,
+    "holdoutRatio": 0.2
+  }
+}

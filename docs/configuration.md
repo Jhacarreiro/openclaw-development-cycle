@@ -61,6 +61,16 @@ A tool call may override the configured adapter with `implementationAdapter` and
 
 See [Implementation adapters](adapters.md).
 
+## Functional acceptance
+
+For Octopus functional specifications, put a `factory` object alongside
+`commands` in the trusted project `validation.json`. Its `allowedPaths`
+and `checks` are required. The cycle freezes this policy at approval. To
+use automatic acceptance, opt in with `autoAccept` and allow automatic
+final steps. Publication and merging remain separate repository settings.
+See [Supervised Factory](supervised-factory.md) for staged interface
+requirements, examples, risk levels, budgets and recovery.
+
 ## Repository delivery adapter
 
 Repository delivery is opt-in and disabled by default. The core lifecycle writes a durable `repository_delivery_request.json`, then invokes a configured adapter. This keeps forge-specific behavior out of the development-cycle core.

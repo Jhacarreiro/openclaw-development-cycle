@@ -3,7 +3,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createRunDriver, projectsWithRuns, runToDrive } from "../dist/cycle/run-driver.js";
+import { createRunDriver, projectsWithRuns, runNeedsDriving, runToDrive } from "../dist/cycle/run-driver.js";
 import { latestRunDir } from "../dist/cycle/run-selection.js";
 import { shouldAutoContinuePartialDelivery } from "../dist/cycle/follow-up.js";
 
@@ -111,4 +111,21 @@ test("the run driver leaves a run its own reconciles have not moved for longer t
   progress.a = "validated";
   await driver.tick();
   assert.deepEqual(driven, [0, 4 * hour, 8 * hour, 16 * hour]);
+});
+
+test("the driver leaves Factory review decisions to the operator until eligible for automatic acceptance", () => {
+  const now = Date.now();
+  const status = { phase: "council_validated", updatedAt: new Date(now).toISOString(),
+    factory: { stage: "awaiting_decision", evaluation: { automatic: false } } };
+  assert.equal(runNeedsDriving(status, hour, now), false);
+  const review = { ...status, phase: "council_review_failed", factory: { stage: "evaluated" } };
+  assert.equal(runNeedsDriving({ ...review, councilReviewAttempts: 1 }, hour, now), true);
+  assert.equal(runNeedsDriving({ ...review, councilReviewAttempts: 2 }, hour, now), false);
+  assert.equal(runNeedsDriving({ ...review, phase: "council_review_waiting_human" }, hour, now), false);
+  assert.equal(runNeedsDriving({ ...review, phase: "external_validation_stopped" }, hour, now), false);
+  assert.equal(runNeedsDriving({ ...review, phase: "council_review_needs_corrections", councilDecision: "stop" }, hour, now), false);
+  assert.equal(runNeedsDriving({ ...review, phase: "council_review_needs_corrections", councilDecision: "revise" }, hour, now), true);
+  status.factory.evaluation.automatic = true;
+  assert.equal(runNeedsDriving(status, hour, now), true);
+  assert.equal(runNeedsDriving({ ...status, pendingDecision: { status: "pending" } }, hour, now), false);
 });

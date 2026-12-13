@@ -13,6 +13,7 @@ export function inferDeliveryClassification(phase: string, requested: unknown): 
     "council_review_needs_corrections",
     "council_review_failed",
     "council_review_waiting_human",
+    "factory_evaluation_failed",
     "external_validation_failed",
     "external_validation_stopped",
     "external_validation_needs_revision",

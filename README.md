@@ -1,6 +1,6 @@
 # Development Cycle — Supervised Agentic Execution
 
-Run supervised agentic development from an approved plan through execution, evidence gathering and validation. This experimental control plane keeps state across steps and supports corrections without assuming a particular implementation runner.
+Run supervised development from an approved plan or functional specification through execution, evidence gathering and validation. This experimental control plane keeps state across steps and supports corrections without assuming a particular implementation runner.
 
 *From approved plans to validated outcomes.*
 
@@ -33,6 +33,19 @@ draft PR with remaining-work issues. Follow-up runs continue that PR from its
 open issues and the original acceptance criteria. See
 [partial delivery and continuation](docs/partial-delivery-recovery.md).
 
+### Functional specifications with Octopus
+
+Use `record_plan` with `planKind=functional_specification` to approve behavior
+and acceptance criteria directly. The cycle freezes the project policy and
+Git base, prepares scenarios once, gives Tangle only the visible subset and
+runs real project checks on its output. Factory evaluates the same worktree.
+A failed holdout requires revision even when the overall score passes.
+Council and final acceptance follow the approved risk policy.
+
+This opt-in path requires the staged Octopus interface, version 1. See
+[setup, examples and recovery](docs/supervised-factory.md). Existing plans
+and the default command adapter keep their original workflow.
+
 ### Supervision modes
 
 The state machine is designed to support two operating styles:
@@ -40,7 +53,7 @@ The state machine is designed to support two operating styles:
 - **Human-supervised** — an operator or supervising agent explicitly records the final `go`, `revise`, or `stop` decision.
 - **Policy-driven automatic** — automation may derive and record the same state-machine decision when an external policy allows a fully automatic cycle.
 
-The public tool API represents the final decision explicitly through `record_final_validation`; automation should use that same action rather than bypassing the state machine.
+Record an external decision through `record_final_validation`. For a functional specification, `reconcile` can also record a go when the approved policy permits it and every required check has passed.
 
 ## Status
 
@@ -162,7 +175,7 @@ and `state`. Start a new run if the original delivery lacks this information.
 | Action | Purpose |
 | --- | --- |
 | `request_plan` | Create a planning request and context pack. |
-| `record_plan` | Persist an approved implementation plan. |
+| `record_plan` | Persist an approved implementation plan or functional specification. |
 | `start_implementation` | Launch the configured adapter. |
 | `status` | Read persisted state without mutation. |
 | `reconcile` | Refresh runtime state and apply enabled follow-up behavior. |
@@ -172,6 +185,7 @@ and `state`. Start a new run if the original delivery lacks this information.
 | `resume_finalization` | Revalidate a preserved Octopus output after a narrowly classified review-infrastructure-only failure; never relaunches implementation. |
 | `record_delivery` | Record externally supplied delivery evidence. |
 | `run_final_validation` | Run configured validation commands. |
+| `evaluate_factory` | Evaluate a mechanically validated functional delivery against the original scenario split. |
 | `request_final_validation` | Build the final validation pack. |
 | `record_final_validation` | Record `go`, `revise`, or `stop`. |
 | `start_followup` | Start a run from the open follow-up issues of a `closed_partial` run (`fromRunId`). It works on the delivery PR's checkout and adds its commits to that PR's branch; on success the PR is renamed and closes those issues when it merges. `reconcile` starts it automatically after a review that did not converge, up to `DEVELOPMENT_CYCLE_FOLLOWUP_MAX_GENERATIONS`. |
@@ -185,7 +199,7 @@ When an Octopus attempt exits non-zero only because contextual review infrastruc
 
 ### Approved-plan normalization
 
-`record_plan` validates semantic plan requirements separately from formatting. Alternate headings are normalized only when implementation tasks, validation checks, stop conditions, expected artifacts, and relevant project paths are already present. The approved source plan is preserved verbatim under the canonical envelope.
+For implementation plans, `record_plan` validates semantic plan requirements separately from formatting. Alternate headings are normalized only when implementation tasks, validation checks, stop conditions, expected artifacts, and relevant project paths are already present. The approved source plan is preserved verbatim under the canonical envelope.
 
 If semantic content is genuinely missing, `record_plan` fails with `plan_incomplete` and reports the missing fields instead of inventing them. `force=true` remains an explicit escape hatch and records unresolved gaps in `status.planValidation`.
 

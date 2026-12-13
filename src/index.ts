@@ -28,6 +28,9 @@ import { createImplementationStatus } from "./cycle/implementation-status.js";
 import { createRuntimeObservation } from "./cycle/runtime-observation.js";
 import { createFinalValidation } from "./cycle/final-validation.js";
 import { createCouncil } from "./cycle/council.js";
+import { createFactory } from "./cycle/factory.js";
+import { factoryError, type FactoryState } from "./cycle/factory-contract.js";
+import { sha256 } from "./core/functional-specification.js";
 import { createStop } from "./cycle/stop.js";
 import { createRunDriver, projectsWithRuns, runToDrive } from "./cycle/run-driver.js";
 import { latestRunDir as selectLatestRunDir } from "./cycle/run-selection.js";
@@ -104,7 +107,7 @@ const cycleContext11 = { ...cycleContext10, ...createImplementationStatus(cycleC
 const cycleContext12 = { ...cycleContext11, ...createRuntimeObservation(cycleContext11) };
 const cycleContext13 = { ...cycleContext12, ...createFinalValidation(cycleContext12) };
 const cycleContext14 = { ...cycleContext13, ...createCouncil(cycleContext13) };
-const cycleContext15 = { ...cycleContext14, ...createStop(cycleContext14) };
+const cycleContext15 = { ...cycleContext14, ...createStop(cycleContext14), ...createFactory(cycleContext14) };
 const cycleContext16 = { ...cycleContext15, ...createFollowUp(cycleContext15) };
 const {
   sendCycleNotice, cycleDir, loadJson, saveJson, cycleStatus, sendCycleMessage,
@@ -117,6 +120,7 @@ const {
   reconcileRepositoryDeliveryState, autoCommitCanonicalPlan, refreshLaunchedImplementationStatus,
   cycleRuntimeSummary, writeFinalValidationPack, runExternalFinalValidation, maybeRunCouncilEndgate,
   stopLaunchedImplementation, maybeHandleStalledRun, isExactBroadProjectRoot, prepareFollowUp,
+  approveSpecification, prepareImplementation, evaluateFactory, advanceFactory,
 } = cycleContext16;
 export { isExactBroadProjectRoot };
 
@@ -277,6 +281,13 @@ async function projectCycle(params: CycleParameters | null | undefined): Promise
     };
   }
 
+  if (status?.planKind === "functional_specification" && !status.factory && action !== "stop_implementation") {
+    return { ok: false, project, runId, dir, error: "factory_contract_required" };
+  }
+  if (["request_plan", "record_plan"].includes(action) && params.planKind !== undefined && !["functional_specification", "implementation_plan"].includes(params.planKind)) {
+    return { ok: false, project, runId, dir, error: "invalid_plan_kind" };
+  }
+
   // A newer run of the project can start while the run driver reconciles this one; the driver then validates,
   // reviews, stops, launches, relaunches or delivers nothing here, since those steps would compete with the newer
   // run. Checked on entry and again before each step that can run long or reach outside the run.
@@ -327,14 +338,26 @@ async function projectCycle(params: CycleParameters | null | undefined): Promise
       effectiveStatus = automaticValidation.status || effectiveStatus;
     }
     let councilEndgate: any = null;
-    if (params.autoRunCouncilReview === true && !(await supersededForDriver())) {
+    let factoryEvaluation: any = null;
+    if (effectiveStatus?.factory) {
+      const advanced = await advanceFactory(dir, effectiveStatus, params, supersededForDriver);
+      effectiveStatus = advanced.status;
+      factoryEvaluation = advanced.evaluation;
+      councilEndgate = advanced.council;
+    } else if (params.autoRunCouncilReview === true && !(await supersededForDriver())) {
       councilEndgate = await maybeRunCouncilEndgate(dir, { ...effectiveStatus, project, runId }, params);
       effectiveStatus = councilEndgate?.status || effectiveStatus;
     }
     let automaticFinalDelivery: any = null;
     // Validation and council review can take long enough for a newer run of the project to start; a superseded
     // run is left for an operator instead of publishing its output.
-    if (params.autoFinalizeDelivery === true && effectiveStatus?.phase === "council_validated"
+    const readyForDelivery = effectiveStatus?.factory
+      ? (effectiveStatus.phase === "final_validated" && effectiveStatus.factory.decision === "go")
+        || (effectiveStatus.phase === "final_revised" && effectiveStatus.factory.decision === "revise")
+        || effectiveStatus.phase === "external_validation_needs_revision"
+        || (effectiveStatus.phase === "council_review_needs_corrections" && effectiveStatus.councilDecision === "revise")
+      : effectiveStatus?.phase === "council_validated";
+    if (params.autoFinalizeDelivery === true && readyForDelivery
       && basename(await latestRunDir(rawProject).catch(() => "")) === runId) {
       automaticFinalDelivery = await finalizeRepositoryDeliveryState(dir, { ...effectiveStatus, project, runId }, params);
       effectiveStatus = automaticFinalDelivery.status || effectiveStatus;
@@ -385,7 +408,7 @@ async function projectCycle(params: CycleParameters | null | undefined): Promise
             : `Follow-up run could not start (${error}); the issues stay open on the delivery PR.` });
     }
     const mainUpdate = await dcNotifyMain(dir, project, runId, effectiveStatus, params, runtimeEvent);
-    return { ok: true, readOnly: false, project, runId, dir, status: effectiveStatus, files, runtime, stall, automaticValidation, councilEndgate, automaticFinalDelivery, repositoryDeliveryReconcile, automaticRepositoryDelivery, automaticFollowUp, failurePolicy: runtimeEvent, mainUpdate };
+    return { ok: true, readOnly: false, project, runId, dir, status: effectiveStatus, files, runtime, stall, automaticValidation, factoryEvaluation, councilEndgate, automaticFinalDelivery, repositoryDeliveryReconcile, automaticRepositoryDelivery, automaticFollowUp, failurePolicy: runtimeEvent, mainUpdate };
   }
 
   const transition = checkActionTransition(action, status?.phase);
@@ -393,6 +416,13 @@ async function projectCycle(params: CycleParameters | null | undefined): Promise
     return { project, runId, dir, ...transition, nextAction: "Inspect status and invoke only the action allowed for the current phase." };
   }
 
+  if (status?.factory && ["request_plan", "record_plan", "record_delivery", "start_corrections"].includes(action)) {
+    return { ok: false, project, runId, dir, error: "factory_frozen_run", nextAction: "Use the existing result or a bounded follow-up. Record a changed specification in a new run." };
+  }
+  if (action === "evaluate_factory") {
+    if (!status?.factory) return { ok: false, error: "factory_specification_required", project, runId, dir };
+    return { project, runId, dir, ...await evaluateFactory(dir, status) };
+  }
   if (action === "recheck_verification") {
     return { project, runId, dir, ...await recheckVerification(dir, status) };
   }
@@ -466,12 +496,24 @@ async function projectCycle(params: CycleParameters | null | undefined): Promise
     if (livePhase) {
       return { ok: false, error: "active_run_present", project, runId, dir, phase: livePhase, hint: "Call stop_implementation first, then request a new plan." };
     }
-    const direction = String(params.direction || params.objective || "Create or validate the implementation plan for this development cycle.");
+    const functional = params.planKind === "functional_specification";
+    const direction = String(params.direction || params.objective || (functional
+      ? "Specify the desired product behavior and observable acceptance criteria."
+      : "Create or validate the implementation plan for this development cycle."));
     const projectRoot = String(params.projectRoot || status.projectRoot || "");
     const projectWikiPath = resolveTrustedProjectWikiPath(rawProject, params.projectWikiPath, status.projectWikiPath);
     const existingPlanPath = String(params.planPath || "");
-    const planningPack = await writePlanningPack(dir, { project, runId, projectRoot, projectWikiPath, direction, existingPlanPath });
-    const text = `# Development plan request for external gate
+    const planningPack = await writePlanningPack(dir, { project, runId, projectRoot, projectWikiPath, direction, existingPlanPath, planKind: params.planKind });
+    const text = functional ? `# Functional specification request
+
+## Desired outcome
+
+${direction}
+
+Read the context in ${planningPack.contextPack} and constraints in ${planningPack.operatorConstraints}.
+Return the single functional specification described in ${planningPack.expectedPlanContract}.
+${existingPlanPath ? "Existing draft: " + existingPlanPath : ""}
+` : `# Development plan request for external gate
 
 Project: ${project}
 Run: ${runId}
@@ -524,8 +566,9 @@ Create or validate the implementation plan only. Do not implement. The plan must
     if (freshPhase) {
       return { ok: false, error: "active_run_present", project, runId, dir, phase: freshPhase, hint: "Call stop_implementation first, then request a new plan." };
     }
-    const next = await cycleStatus(dir, { ...clearedAttemptFailure(), phase: "waiting_external_plan", owner: "external_gate_or_human", nextAction: "Send plan_request.md plus planning pack to an external gate or human reviewer, then call record_plan with planText or planPath.", project, runId, projectRoot, projectWikiPath, direction, planRequest: file, planningPack });
-    const notice = await sendCycleNotice(params, runId, `Development plan needed: ${project}`, `Development plan request ready for an external gate or human reviewer validation: ${file}`);
+    const next = await cycleStatus(dir, { ...clearedAttemptFailure(), phase: "waiting_external_plan", owner: "external_gate_or_human", nextAction: "Send plan_request.md plus planning pack to an external gate or human reviewer, then call record_plan with planText or planPath.", project, runId, projectRoot, projectWikiPath, direction, planRequest: file, planningPack, requestedPlanKind: params.planKind || "implementation_plan" });
+    const label = functional ? "Functional specification" : "Development plan";
+    const notice = await sendCycleNotice(params, runId, `${label} needed: ${project}`, `${label} request ready for review at ${file}`);
     // A failing notice must not be silently dropped: persist the error into
     // status so later status reads show the gate was never notified.
     if (!notice.ok) await cycleStatus(dir, { externalGateNotice: { ...notice, sentAt: new Date().toISOString() } });
@@ -533,6 +576,10 @@ Create or validate the implementation plan only. Do not implement. The plan must
   }
 
   if (action === "record_plan") {
+    const planKind = params.planKind || status.requestedPlanKind || "implementation_plan";
+    if (status.requestedPlanKind === "functional_specification" && planKind !== status.requestedPlanKind) {
+      return { ok: false, project, runId, dir, error: "factory_input_changed" };
+    }
     let planText = params.planText || "";
     if (!String(planText).trim() && params.planPath) {
       const pinnedProjectRootEarly = await pinTrustedProjectRoot(String(params.projectRoot || status.projectRoot || ""));
@@ -547,11 +594,30 @@ Create or validate the implementation plan only. Do not implement. The plan must
       }
     }
     if (!String(planText).trim()) return { ok: false, error: "planText_or_planPath_required", project, runId, dir };
-    if (!params.force && looksLikePlanRequest(String(planText))) {
+    if (planKind !== "functional_specification" && !params.force && looksLikePlanRequest(String(planText))) {
       return { ok: false, error: "plan_request_not_implementation_plan", project, runId, dir, nextAction: "Ask an external gate or human reviewer to write the actual implementation plan, then call record_plan with that plan. Use force only after explicit human confirmation." };
     }
     const projectRoot = String(params.projectRoot || status.projectRoot || "");
     const projectWikiPath = resolveTrustedProjectWikiPath(rawProject, params.projectWikiPath, status.projectWikiPath);
+    if (planKind === "functional_specification") {
+      if (params.validationConfigPath || (params.implementationAdapter && params.implementationAdapter !== "octopus")) {
+        return { ok: false, error: "factory_project_policy_required", project, runId, dir };
+      }
+      let approved;
+      try { approved = await approveSpecification(project, projectRoot, projectWikiPath, String(planText)); }
+      catch (error) { return { ok: false, error: factoryError(error), project, runId, dir }; }
+      const file = join(dir, "implementation_plan.md");
+      await writeFile(file, String(planText));
+      const canonicalPlan = await persistApprovedPlan(project, runId, projectWikiPath, String(planText));
+      const canonicalPlanGit = canonicalPlan ? await autoCommitCanonicalPlan(project, runId, canonicalPlan) : null;
+      const { state, contract } = approved;
+      const next = await cycleStatus(dir, { ...clearedAttemptFailure(), phase: "plan_ready_for_implementation", owner: "main",
+        project, runId, projectRoot: contract.sourceRoot, projectWikiPath, plan: file, canonicalPlan, canonicalPlanGit,
+        planKind, implementationAdapter: "octopus", factory: state, requiredMechanicalValidation: true,
+        nextAction: "Call start_implementation to prepare Factory scenarios and launch one supervised implementation." });
+      return { ok: true, project, runId, dir, phase: next.phase, planKind, plan: file, canonicalPlan,
+        criteria: contract.criteria, risk: contract.policy.risk, target: contract.target, specificationHash: contract.specHash };
+    }
     const planAnalysis = analyzeImplementationPlan(String(planText), { projectRoot, projectWikiPath });
     if (!params.force && !planAnalysis.complete) {
       return {
@@ -586,6 +652,16 @@ Create or validate the implementation plan only. Do not implement. The plan must
 
   if (action === "start_implementation") {
     const resumeDecision = params[interventionResume] || null;
+    if (status.factory) {
+      if ((params.planPath && params.planPath !== status.plan) || params.planText ||
+          (params.projectWikiPath && params.projectWikiPath !== status.projectWikiPath)) {
+        return { ok: false, project, runId, dir, error: "factory_input_changed" };
+      }
+      if (status.phase === "implementation_failed") {
+        const recovered = await recoverPreservedAttemptStatus(dir, status);
+        if (recovered.outputRecovery?.ok) return { ok: false, project, runId, dir, error: "factory_preserve_partial_first" };
+      }
+    }
     if (String(status?.phase || "") === "implementation_waiting_human" && !resumeDecision) {
       return { ok: false, error: "intervention_answer_required", project, runId, dir, intervention: status?.implementationIntervention || null, hint: "Call answer_intervention with interventionResponse; do not call start_implementation directly." };
     }
@@ -643,6 +719,13 @@ Create or validate the implementation plan only. Do not implement. The plan must
     if (captureBaseline) await cycleStatus(dir, { commandBaseline: head?.ok ? head.stdout.trim() : null });
     const command = String(params.implementationCommand || (adapter === "octopus" ? "tangle" : "implement"));
     if (adapter === "octopus" && command !== "tangle") return { ok: false, error: "unsupported_octopus_command", supported: ["tangle"] };
+    let launchTimeout = Number(params.timeoutSeconds ?? params.timeout_ms ?? 0);
+    if (status?.factory) {
+      const prepared = await prepareImplementation(dir, status, plan, projectRoot, adapter);
+      if (!prepared.ok) return { ...prepared, project, runId, dir };
+      plan = prepared.prompt;
+      launchTimeout = launchTimeout > 0 ? Math.min(launchTimeout, prepared.seconds) : prepared.seconds;
+    }
     const resumeBlock = resumeDecision
       ? `\n\nHUMAN_INTERVENTION_RESOLUTION:\nIntervention: ${String(resumeDecision.id || "")}\nDecision: ${String(resumeDecision.response || "")}\n\nResume the same approved plan from the preserved repository state. Treat this human decision as authoritative for the blocked point only; do not broaden scope beyond what is necessary to continue.`
       : "";
@@ -657,7 +740,7 @@ Create or validate the implementation plan only. Do not implement. The plan must
       const next = await cycleStatus(dir, { phase: "implementation_failed", owner: "main", ok: false, error: "observer_root_session_creation_failed", projectRoot, projectWikiPath: containedProjectWikiPath, implementationCommand: command, implementationHandoffRequest: handoffRequest });
       return { ok: false, project, runId, dir, phase: next.phase, error: next.error };
     }
-    const launch = await createImplementationRunnerSession(dir, { project, runId, projectRoot, projectWikiPath: containedProjectWikiPath, readScopeMode: params.readScopeMode, command, prompt, kind: "delivery", implementationAdapter: adapter, planPath: containedPlanPath, timeoutSeconds: Number(params.timeoutSeconds ?? params.timeout_ms ?? 0), observerObservationId, purpose: `development_cycle ${command} ${project}` });
+    const launch = await createImplementationRunnerSession(dir, { project, runId, projectRoot, projectWikiPath: containedProjectWikiPath, readScopeMode: params.readScopeMode, command, prompt, kind: "delivery", implementationAdapter: adapter, planPath: containedPlanPath, timeoutSeconds: launchTimeout, supervisedFactory: Boolean(status.factory), observerObservationId, purpose: `development_cycle ${command} ${project}` });
     if (!launch.ok) {
       const observerFinalization = await finalizeObserverSessions(dir, { ...implementationAttemptBase, observerObservationId }, "failed");
       const failedAttempt = launch.statusPath ? { implementationSessionId: launch.sessionId, implementationAttemptId: launch.attemptId, directImplementationStatus: launch.statusPath, directImplementationStdout: launch.stdoutPath, directImplementationStderr: launch.stderrPath, implementationStdout: launch.stdoutPath, implementationStderr: launch.stderrPath } : {};
@@ -701,10 +784,11 @@ Create or validate the implementation plan only. Do not implement. The plan must
   }
 
   if (action === "request_final_validation") {
+    if (!status.factory && status.phase === "council_validated") return { ok: false, error: "invalid_phase_transition", project, runId, dir };
     const validationError = await requiredValidationError(status);
     if (validationError) return { ok: false, error: validationError, project, runId, dir };
     const validationPack = await writeFinalValidationPack(dir, project, runId, status);
-    const names = ["implementation_plan.md", "delivery_summary.md", "test_evidence.md", "risk_checklist.md", "observer_sessions.json", "artifact_manifest.json", "implementation_delivery_error.txt"];
+    const names = [status.followUp && status.factory ? "followup_plan.md" : "implementation_plan.md", ...(status.factory ? ["factory_result.json", "validation_summary.md"] : []), "delivery_summary.md", "test_evidence.md", "risk_checklist.md", "observer_sessions.json", "artifact_manifest.json", "implementation_delivery_error.txt"];
     const parts: string[] = [];
     for (const name of names) {
       const text = await readTextIfExists(join(dir, name));
@@ -755,7 +839,9 @@ Create or validate the implementation plan only. Do not implement. The plan must
     const nextAction = repositoryDeliveryConfig.enabled
       ? "Repository delivery will materialize this terminal run outcome."
       : "Call finalize_delivery to materialize this terminal run outcome.";
-    const next = await cycleStatus(dir, { phase, owner: "main", nextAction, finalValidation: file });
+    const next = await cycleStatus(dir, { phase, owner: "main", nextAction, finalValidation: file,
+      ...(status.factory ? { factory: { ...status.factory, stage: "decided", decision: parsedDecision.decision, decisionSource: "external",
+        revisionHash: parsedDecision.decision === "revise" ? sha256(String(validationText)) : undefined } } : {}) });
     if (repositoryDeliveryConfig.enabled) {
       const finalized = await finalizeRepositoryDeliveryState(dir, { ...next, project, runId }, params);
       return { ok: finalized.ok, project, runId, dir, phase: finalized.phase, finalValidation: file, delivery: finalized.delivery };
@@ -833,7 +919,11 @@ Create or validate the implementation plan only. Do not implement. The plan must
     await cycleStatus(dir, {
       project, runId, projectRoot: prepared.projectRoot, projectWikiPath: prepared.projectWikiPath,
       implementationAdapter: params.implementationAdapter || prepared.implementationAdapter || undefined,
-      followUp: { ...prepared.followUp, planPath },
+      ...(prepared.factory ? {
+        factory: prepared.factory, implementationAdapter: "octopus", planKind: "functional_specification",
+        phase: "plan_ready_for_implementation", plan: planPath, requiredMechanicalValidation: true,
+      } : {}),
+      followUp: { ...prepared.followUp, planPath, ...(prepared.factory ? { planHash: sha256(prepared.planText) } : {}) },
     });
     await cycleStatus(prepared.sourceDir, { followUpRunId: runId });
     const continued = await continueFollowUp(dir, rawProject);
@@ -841,6 +931,9 @@ Create or validate the implementation plan only. Do not implement. The plan must
   }
 
   if (action === "finalize_delivery") {
+    if (status?.factory && status.phase === "council_validated" && (status.factory as FactoryState).decision !== "go") {
+      return { ok: false, project, runId, dir, error: "factory_final_decision_required" };
+    }
     const currentRuntime = await cycleRuntimeSummary(dir, status);
     if ((currentRuntime?.richObservation?.alerts || []).some((a: any) => a?.code === "provider_processes_outside_observed_tree")) {
       return { ok: false, error: "repository_delivery_active_provider", project, runId, dir, phase: status?.phase };
@@ -867,6 +960,7 @@ const cycleParameters = Type.Object({
   projectWikiPath: Type.Optional(Type.String({ description: "Project documentation folder. Defaults under DEVELOPMENT_CYCLE_PROJECT_DOCS_ROOT and is separate from the source checkout." })),
   direction: Type.Optional(Type.String()),
   objective: Type.Optional(Type.String()),
+  planKind: Type.Optional(lit("implementation_plan", "functional_specification")),
   planText: Type.Optional(Type.String()),
   planPath: Type.Optional(Type.String()),
   feedbackText: Type.Optional(Type.String()),
@@ -927,7 +1021,7 @@ const developmentCyclePlugin = defineToolPlugin({
     tool({
       name: "development_cycle",
       label: "Development Cycle",
-      description: "Supervised development-cycle control plane. It records plans, launches a configured implementation adapter, persists evidence, coordinates validation and corrections, and closes the cycle. Project documentation and the source checkout are separate paths. Observers, channel notifications, and external gates are optional.",
+      description: "Supervised development-cycle control plane. It records plans or functional specifications, launches a configured implementation adapter, persists evidence, coordinates validation and corrections, and closes the cycle. Project documentation and the source checkout are separate paths. Observers, channel notifications, and external gates are optional.",
       parameters: cycleParameters,
       execute: async (params) => {
         cycleMessageDeliveryQueue.beginExecution();

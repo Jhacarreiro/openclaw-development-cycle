@@ -156,6 +156,7 @@ stop
 | `reconcile` | Refresh runtime state and apply enabled follow-up behavior. |
 | `stop_implementation` | Stop the supervised runner session (its process group and any subtasks in their own groups). |
 | `answer_intervention` | Answer a pending implementation intervention and relaunch the same approved plan with the response. |
+| `recheck_verification` | Recheck completed verifier evidence on the preserved draft. The run stays partial until an explicit follow-up. |
 | `resume_finalization` | Revalidate a preserved Octopus output after a narrowly classified review-infrastructure-only failure; never relaunches implementation. |
 | `record_delivery` | Record externally supplied delivery evidence. |
 | `run_final_validation` | Run configured validation commands. |

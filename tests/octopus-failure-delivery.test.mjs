@@ -249,3 +249,80 @@ test("application rate-limit review prose cannot cancel progress; incomplete rev
   assert.equal(request.draft,true);
   assert.match(request.findings.join("\n"),/Complete independent review/);
 });
+
+// A local repository adapter commits the draft and reports the same PR on
+// publication, verification refresh and issue lookup.
+async function useDraftAdapter(ctx) {
+  await writeFile(join(ctx.root, "delivery-runner.sh"), `#!/usr/bin/env node
+const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const req = JSON.parse(fs.readFileSync(process.argv[2]));
+fs.writeFileSync(${JSON.stringify(ctx.deliveryMarker)}, JSON.stringify(req));
+const git = (...args) => String(execFileSync("git", args)).trim();
+if (req.operation !== "issues" && git("status", "--porcelain")) {
+  git("add", "-A");
+  git("commit", "-qm", "draft");
+}
+const commit = git("rev-parse", "HEAD");
+const branch = git("branch", "--show-current");
+const pullRequest = { number:7, url:"https://example.invalid/pull/7", state:"OPEN", headRefOid:commit, headRefName:branch };
+const issues = [{number:11,title:"Finish review",body:"Review remaining work",url:"https://example.invalid/issues/11",state:"OPEN"}];
+process.stdout.write(JSON.stringify({ok:true, commit, branch, pullRequest, issues}));
+`);
+}
+
+test("recheck requires a complete verifier document bound to the preserved attempt and PR", async t => {
+  const ctx = await setup(t,"verification-refresh");
+  await useDraftAdapter(ctx);
+  const { outputPath } = await preservedAttempt(ctx,{ reviewVerification:"incomplete" });
+  await stoppedState(ctx);
+  const partial = await reconcile(ctx);
+  const manifestPath = partial.status.implementationOutputHandoff.manifestPath;
+  const manifest = JSON.parse(await readFile(manifestPath,"utf8"));
+  const invoke = async () => detailsOf(await ctx.tool.execute("recheck",{ action:"recheck_verification", ...ctx.params }));
+  assert.equal((await invoke()).error, "followup_verification_incomplete");
+  const findings = join(ctx.home, ".claude-octopus", "results", "verified.json");
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, reviewVerification:"complete", reviewFindings:findings }));
+  await writeFile(findings, JSON.stringify({ findings:[{verdict:"unverified"}] }));
+  assert.equal((await invoke()).error, "followup_verification_incomplete");
+  await writeFile(findings, JSON.stringify({ findings:[{verdict:"confirmed"}] }));
+  await writeFile(join(outputPath, "changed.txt"), "not reviewed\n");
+  assert.equal((await invoke()).error, "verification_recheck_output_changed");
+  await rm(join(outputPath, "changed.txt"));
+  const restored = await invoke();
+  assert.equal(restored.ok,true,JSON.stringify(restored));
+  assert.equal(restored.status.phase,"closed_partial");
+  assert.equal(restored.status.outputRecovery.reviewVerification,"complete");
+  assert.equal(restored.status.validationEvidence,null);
+  assert.equal((await reconcile(ctx)).automaticFollowUp,null);
+  const continued = detailsOf(await ctx.tool.execute("continue",{ action:"start_followup", project:ctx.project, fromRunId:ctx.runId }));
+  assert.equal(continued.ok,true,JSON.stringify(continued));
+  assert.equal(continued.followUp.pullRequest.number,7);
+});
+
+test("resuming a published review failure validates and completes the same draft by default", async t => {
+  const ctx = await setup(t,"draft-resume");
+  await useDraftAdapter(ctx);
+  await preservedAttempt(ctx);
+  const session = JSON.parse(await readFile(ctx.launched.directImplementationStatus,"utf8"));
+  await writeFile(session.stdoutPath,"Contextual code review\nNo changes found to review\nThis is NOT a clean review\n");
+  await forceNonZero(ctx.launched);
+  const partial = await reconcile(ctx);
+  assert.equal(partial.status.phase,"closed_partial");
+  assert.equal(partial.status.repositoryDelivery.classification,"partial");
+  const invoke = async (action,extra={}) => detailsOf(await ctx.tool.execute(action,{ action, ...ctx.params, ...extra }));
+  const resumed = await invoke("resume_finalization");
+  assert.equal(resumed.ok,true,JSON.stringify(resumed));
+  assert.equal(resumed.status.resumedDelivery.pullRequest.number,7);
+  assert.equal((await invoke("request_final_validation")).error,"mechanical_validation_required");
+  assert.equal((await invoke("run_final_validation")).ok,true);
+  assert.equal((await invoke("request_final_validation")).ok,true);
+  const accepted = await invoke("record_final_validation",{validationText:"go"});
+  assert.equal(accepted.phase,"delivery_published",JSON.stringify(accepted));
+  const request = JSON.parse(await readFile(ctx.deliveryMarker,"utf8"));
+  assert.equal(request.classification,"success");
+  assert.equal(request.targetPullRequest.number,7);
+  assert.equal(request.targetCommit,partial.status.repositoryDelivery.commit);
+  assert.equal(request.targetBranch,partial.status.repositoryDelivery.branch);
+  assert.deepEqual(request.closesIssues,[11]);
+});

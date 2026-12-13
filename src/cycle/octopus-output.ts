@@ -39,6 +39,24 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
     return octopusDeliveryRequiresOutputPath(status) && (!hasMaterializedImplementationOutput(status) || status?.outputRecovery?.ok === false);
   }
 
+  async function reviewDocument(reported: string) {
+    const resultsDir = join(runtimeHome, ".claude-octopus", "results");
+    let findingsPath = "";
+    if (reported) {
+      try {
+        const [real, realDir] = await Promise.all([realpath(reported), realpath(resultsDir)]);
+        const rel = relative(realDir, real);
+        if (rel && !rel.startsWith("..") && !isAbsolute(rel)) findingsPath = real;
+      } catch {}
+    }
+    const doc = findingsPath ? await readJsonIfExists(findingsPath) : null;
+    const incomplete = doc?.verification_status === "incomplete" || Boolean(doc?.error || doc?.warning)
+      || (Array.isArray(doc?.findings) && doc.findings.some((f: any) => f?.verdict === "unverified"));
+    const complete = !incomplete && [undefined, "complete"].includes(doc?.verification_status) && Array.isArray(doc?.findings)
+      && doc.findings.every((f: any) => ["confirmed", "false-positive", "needs-debate"].includes(f?.verdict));
+    return { findingsPath, doc, incomplete, complete };
+  }
+
   async function resolveOctopusAttemptOutput(projectRoot: string, attemptId: string) {
     const safeAttemptId = cleanId(attemptId || "", "attempt");
     const manifestPath = join(runtimeHome, ".claude-octopus", "results", `.tangle-${safeAttemptId}-git.json`);
@@ -80,8 +98,11 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
       if (actualBranch !== runBranch) {
         return { ok: false, error: "octopus_output_checked_out_branch_mismatch", manifestPath, attemptId: safeAttemptId, manifestBranch: runBranch, actualBranch };
       }
+      const review = await reviewDocument(String(manifest.reviewFindings || ""));
       return { ok: true, attemptId: safeAttemptId, manifestPath, outputPath: outputPinned.realPath, sourceRepository: sourcePinned.realPath, sourceCommit: String(manifest.sourceCommit || "").trim() || null, runBranch,
-        reviewVerification: manifest.reviewVerification === "incomplete" ? "incomplete" : manifest.reviewVerification === "complete" ? "complete" : "unknown" };
+        verifiedFindingsPath: review.complete ? review.findingsPath : null,
+        reviewVerification: review.incomplete || (manifest.reviewFindings && !review.doc) || ["incomplete", "pending"].includes(manifest.reviewVerification)
+          ? "incomplete" : manifest.reviewVerification === "complete" ? "complete" : "unknown" };
     } finally {
       await sourcePinned?.handle.close().catch(() => null);
       await manifestSourcePinned?.handle.close().catch(() => null);
@@ -120,7 +141,9 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
       if (!committedProgress && !dirtyProgress) return { ok: false as const, error: "octopus_output_pristine", handoff };
       return { ok: true as const, handoff, attemptId, sourcePhase: String(status?.phase || ""),
         head: head.stdout.trim(), baseline, committedProgress, dirtyProgress,
-        reviewVerification: handoff.reviewVerification, validationRequired: true };
+        reviewVerification: status?.reviewNonConvergence?.reviewVerification === "incomplete"
+          || (status?.outputRecovery?.attemptId === attemptId && status.outputRecovery.reviewVerification === "incomplete")
+          ? "incomplete" : handoff.reviewVerification, validationRequired: true };
     } catch { return { ok: false as const, error: "octopus_output_inventory_failed", handoff }; }
     finally {
       await pinned?.handle.close().catch(() => null);
@@ -195,17 +218,10 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
       blockingCount = Number(last[2]); reported = last[1];
       matched = { name: "octopus_stopped_with_review_findings", pattern: "Correction stalled or retry supervision failed after a review left blocking findings", match: stopped[0].slice(0, 220) };
     }
-    const resultsDir = join(runtimeHome, ".claude-octopus", "results");
-    let findingsPath = "";
-    try {
-      const [real, realDir] = await Promise.all([realpath(reported), realpath(resultsDir)]);
-      const rel = relative(realDir, real);
-      if (rel && !rel.startsWith("..") && !isAbsolute(rel)) findingsPath = real;
-    } catch {}
-    const doc = findingsPath ? await readJsonIfExists(findingsPath) : null;
-    if (doc?.verification_status === "incomplete" || (Array.isArray(doc?.findings) && doc.findings.some((f: any) => f?.verdict === "unverified"))) return { ok: false };
+    const { findingsPath, doc, incomplete } = await reviewDocument(reported);
+    if (incomplete) return { ok: false, reviewVerification: "incomplete", findingsPath };
     const remaining = (Array.isArray(doc?.findings) ? doc.findings : [])
-      .filter((f: any) => String(f?.severity || "") === "normal")
+      .filter((f: any) => String(f?.severity || "") === "normal" && f?.verdict !== "false-positive")
       .map((f: any) => ({
         file: String(f?.file || ""),
         line: Number.isFinite(Number(f?.line)) ? Number(f.line) : null,

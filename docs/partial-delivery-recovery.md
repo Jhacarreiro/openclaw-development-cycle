@@ -40,8 +40,17 @@ The GitHub runner looks up the original PR by number and checks its URL,
 head branch, base branch, repository and commit before pushing. It checks
 again before updating the PR. A renamed or reused branch stops delivery.
 Both explicit and automatic continuations stay blocked while independent
-verification is incomplete. In this case review the preserved draft and
-finish the validation issue before considering any new implementation.
+verification is incomplete. A pending verifier, an incomplete findings
+document or an unverified finding takes precedence over a missing or
+contradictory manifest verdict.
+
+After independent verification finishes on the unchanged draft, call
+`recheck_verification` with the original project and run ID. It checks the
+current attempt's completed review manifest, the referenced findings
+document under the trusted results directory, the clean checkout and the
+live PR identity and head. Closing an issue alone cannot release the hold.
+A successful refresh leaves the run in `closed_partial` and records
+`verification_recheck.json`. Use an explicit `start_followup` for open work.
 
 Eligible failed implementations and review non-convergence can use the existing
 automatic follow-up policy. `DEVELOPMENT_CYCLE_FOLLOWUP_AUTO_START=false` disables
@@ -60,6 +69,8 @@ The dedicated `resume_finalization` path remains available for an eligible revie
 infrastructure failure after its partial PR is published. It revalidates the
 same attempt, requires fresh mechanical validation and independent final review,
 and retains the recovery audit. It does not relaunch implementation.
+Fresh acceptance targets the existing draft and its issues. The earlier
+partial classification remains in the audit history.
 
 A continuation reaches successful delivery only through the normal fresh
 validation and review gates. The runner then marks the draft ready; configured

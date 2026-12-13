@@ -18,7 +18,7 @@ export interface FollowUpDeps {
 
 export function shouldAutoContinuePartialDelivery(status: any) {
   if (status?.failureHumanRequired === true || status?.pendingDecision?.status === "pending") return false;
-  if (status?.outputRecovery?.reviewVerification === "incomplete") return false;
+  if (status?.outputRecovery?.reviewVerification === "incomplete" || status?.verificationRecheckedAt) return false;
   // A manual cancellation stays cancelled. An explicit start_followup can
   // continue its PR once the operator resolves the reason for stopping.
   if (status?.outputRecovery?.sourcePhase === "stopped" || status?.repositoryDeliverySourcePhase === "stopped") return false;

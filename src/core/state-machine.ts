@@ -7,6 +7,7 @@ export const ACTIONS = [
   "stop_implementation",
   "answer_intervention",
   "resume_finalization",
+  "recheck_verification",
   "run_final_validation",
   "record_delivery",
   "request_final_validation",
@@ -25,6 +26,7 @@ const ALLOWED_PHASES: Partial<Record<DevelopmentCycleAction, ReadonlySet<string>
   record_plan: new Set(["", "waiting_external_plan", "plan_ready_for_implementation"]),
   start_implementation: new Set(["plan_ready_for_implementation", "implementation_failed", "implementation_waiting_human"]),
   answer_intervention: new Set(["implementation_waiting_human"]),
+  recheck_verification: new Set(["closed_partial"]),
   resume_finalization: new Set(["review_infrastructure_failed", "closed_partial"]),
   stop_implementation: new Set([
     "implementation_launched",

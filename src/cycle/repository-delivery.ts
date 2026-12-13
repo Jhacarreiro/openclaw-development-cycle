@@ -46,6 +46,42 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     });
   }
 
+  // A refresh can only release a continuation hold. It never certifies the
+  // product or authorizes a new implementation.
+  async function recheckVerification(dir: string, status: any) {
+    const previous = status.outputRecovery;
+    if (status.phase !== "closed_partial" || !previous?.ok || previous.reviewVerification !== "incomplete"
+      || status.followUpRunId || status.reviewInfrastructureResumeEligible || status.implementationAdapter !== "octopus") {
+      return { ok: false, error: "verification_recheck_not_eligible" };
+    }
+    const current = await inventoryPreservedOctopusOutput({ ...status, reviewNonConvergence: null, outputRecovery: null });
+    const delivery = status.repositoryDelivery;
+    if (!current.ok || current.attemptId !== previous.attemptId || current.baseline !== previous.baseline ||
+        current.handoff.outputPath !== status.outputPath || current.dirtyProgress || current.head !== delivery?.commit ||
+        !delivery?.ok || !delivery.pullRequest?.number || !delivery.branch) {
+      return { ok: false, error: "verification_recheck_output_changed" };
+    }
+    if (current.reviewVerification !== "complete" || !current.handoff.verifiedFindingsPath) {
+      return { ok: false, error: "followup_verification_incomplete" };
+    }
+    const live = await readRepositoryFollowUps(dir, status.outputPath, [], delivery.pullRequest.number);
+    const pr = live?.pullRequest;
+    if (!live?.ok || pr?.state !== "OPEN" || pr.number !== delivery.pullRequest.number ||
+        pr.url !== delivery.pullRequest.url || pr.headRefName !== delivery.branch ||
+        pr.isCrossRepository === true || pr.headRefOid !== current.head) {
+      return { ok: false, error: "verification_recheck_pull_request_changed" };
+    }
+    const checkedAt = new Date().toISOString();
+    await saveJson(join(dir, "verification_recheck.json"), { checkedAt, previous, current, pullRequest: pr });
+    const next = await cycleStatus(dir, {
+      outputRecovery: { ...current, sourcePhase: previous.sourcePhase, inventoriedAt: checkedAt },
+      implementationOutputHandoff: current.handoff, reviewNonConvergence: null,
+      verificationRecheckedAt: checkedAt, followUpBlocked: null, requiredMechanicalValidation: true, validationEvidence: null,
+      nextAction: "Verification is complete. Use start_followup to continue the remaining open issues on the same PR.",
+    });
+    return { ok: true, phase: next.phase, status: next };
+  }
+
   async function resumeReviewInfrastructureFinalization(dir: string, status: any) {
     if (String(status?.phase || "") !== "review_infrastructure_failed" && !(status?.phase === "closed_partial" && status?.reviewInfrastructureResumeEligible === true)) {
       return { ok: false, error: "review_infrastructure_phase_required" };
@@ -67,6 +103,12 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       return { ok: false, error: "octopus_output_path_changed", previousOutputPath, revalidatedOutputPath: outputHandoff.outputPath };
     }
 
+    const previousDelivery = status.phase === "closed_partial" ? status.repositoryDelivery : null;
+    if (previousDelivery && !previousDelivery.localOnly && (!previousDelivery.ok || !previousDelivery.branch ||
+        !previousDelivery.pullRequest?.number || !previousDelivery.pullRequest.url || !previousDelivery.commit)) {
+      return { ok: false, error: "review_resume_delivery_identity_missing" };
+    }
+    if (status.followUpRunId) return { ok: false, error: "followup_already_started" };
     const recoveredAt = new Date().toISOString();
     const recoveryPath = join(dir, "review_infrastructure_recovery.json");
     const recovery = {
@@ -99,6 +141,12 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       reviewInfrastructureRecoveredAt: recoveredAt,
       reviewInfrastructureRecovery: recoveryPath,
       outputRecovery: null,
+      resumedDelivery: previousDelivery || null,
+      repositoryDelivery: null,
+      repositoryDeliverySourcePhase: null,
+      externalValidation: null,
+      externalValidationDecision: null,
+      councilDecision: null,
       resumedFromPhase: "review_infrastructure_failed",
       requiredMechanicalValidation: true,
       validationEvidence: null,
@@ -171,6 +219,11 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       if (validationError) return { ok: false, classification, error: validationError };
     }
     const resultPath = join(dir, "repository_delivery.json");
+    const resume = status?.resumedDelivery;
+    const target = resume?.branch ? { ...resume,
+      baseBranch: resume.baseBranch || resume.pullRequest?.baseRefName || status?.followUp?.baseBranch,
+      issues: [...(status?.followUp?.issues || []), ...(resume.issues || [])],
+    } : status?.followUp;
     const request = {
       schemaVersion: 1,
       operation,
@@ -184,19 +237,19 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       classification,
       draft: classification === "partial",
       preservedBaseline: status?.outputRecovery?.ok ? status.outputRecovery.baseline : null,
-      baseBranch: String(status?.followUp?.baseBranch || params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch || "main"),
+      baseBranch: String(target?.baseBranch || params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch || "main"),
       // A decision the implementation left for a person keeps the PR open for them to merge after answering.
       autoMerge: operation !== "status" && classification === "success" && repositoryDeliveryConfig.autoMergeSuccessful && status?.pendingDecision?.status !== "pending",
       pendingDecisions: status?.pendingDecision?.status === "pending"
         ? [{ id: String(status.pendingDecision.id), question: String(status.pendingDecision.question), options: status.pendingDecision.options || [] }] : [],
       findings: repositoryFindings(status),
-      ...(status?.followUp?.branch ? {
-        targetBranch: String(status.followUp.branch),
-        targetPullRequest: status.followUp.pullRequest,
-        targetCommit: status.followUp.commit,
-        closesIssues: (status.followUp.issues || []).map((issue: any) => Number(issue?.number)).filter((n: number) => Number.isInteger(n) && n > 0),
+      ...(target?.branch ? {
+        targetBranch: String(target.branch),
+        targetPullRequest: target.pullRequest,
+        targetCommit: target.commit,
+        closesIssues: (target.issues || []).map((issue: any) => Number(issue?.number)).filter((n: number) => Number.isInteger(n) && n > 0),
       } : {}),
-      existingDelivery: status?.repositoryDelivery || null,
+      existingDelivery: status?.repositoryDelivery || resume || null,
       createdAt: new Date().toISOString(),
     };
     await saveJson(requestPath, request);
@@ -374,5 +427,5 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     }
   }
 
-  return { recoverPreservedAttemptStatus, resumeReviewInfrastructureFinalization, requiredValidationError, readRepositoryFollowUps, finalizeRepositoryDeliveryState, reconcileRepositoryDeliveryState, autoCommitCanonicalPlan };
+  return { recoverPreservedAttemptStatus, recheckVerification, resumeReviewInfrastructureFinalization, requiredValidationError, readRepositoryFollowUps, finalizeRepositoryDeliveryState, reconcileRepositoryDeliveryState, autoCommitCanonicalPlan };
 }

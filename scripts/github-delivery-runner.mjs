@@ -358,6 +358,7 @@ process.stdout.write(JSON.stringify({
   ok: true,
   repository,
   branch: prBranch,
+  baseBranch: pullRequest.baseRefName || req.baseBranch || "main",
   commit,
   pullRequest,
   issues,

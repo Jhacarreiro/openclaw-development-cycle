@@ -24,7 +24,7 @@ function planText(projectRoot, wikiPath) {
 // Runs a failed Octopus attempt that left a partial worktree and the given
 // stderr, then reconciles it; returns the run status and the delivery request.
 // With `corrections`, the attempt is a council corrections run instead.
-async function reconcileFailedOctopusRun(t, stderrLines, { corrections = false, operationalFailure = false, findings = null } = {}) {
+async function reconcileFailedOctopusRun(t, stderrLines, { corrections = false, operationalFailure = false, findings = null, verification, reviewVerification } = {}) {
   const root = join(tmpdir(), `development-cycle-octopus-nonconvergence-${process.pid}-${Date.now()}`);
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -87,10 +87,11 @@ async function reconcileFailedOctopusRun(t, stderrLines, { corrections = false, 
     sourceRepository: await realpath(checkout),
     sourceCommit: await git(checkout, "rev-parse", "HEAD"),
     runBranch,
+    reviewVerification,
     runWorktree: await realpath(outputPath),
   }, null, 2));
   const findingsPath = join(manifestDir, "review-findings-1-octopus-tangle-review-marker.test.json");
-  await writeFile(findingsPath, JSON.stringify({ findings: findings || [
+  await writeFile(findingsPath, JSON.stringify({ verification_status: verification, findings: findings || [
     { file: "src/workflow.ts", line: 370, severity: "normal", category: "auth", title: "Publish never checks the hash-bound approval", detail: "Compare the approval hash before posting." },
     { file: "src/db.ts", line: 12, severity: "normal", category: "data-exposure", title: "Database files are created without O_NOFOLLOW", detail: "" },
     { file: "src/cli.ts", line: 5, severity: "nit", category: "usability", title: "Option values that begin with -- are rejected", detail: "" },
@@ -121,7 +122,7 @@ async function reconcileFailedOctopusRun(t, stderrLines, { corrections = false, 
   assert.equal(reconciled.automaticRepositoryDelivery.delivery.classification, "partial");
   const request = JSON.parse(await readFile(deliveryMarker, "utf8"));
   assert.equal(request.projectRoot, await realpath(outputPath));
-  return { status: reconciled.status, request };
+  return { status: reconciled.status, request, tool, project, runId };
 }
 
 const remainingBlockingFindings = [
@@ -179,3 +180,21 @@ test("Council corrections whose review does not converge deliver the corrected b
   assert.equal(status.failureClass, "review_non_convergence");
   assert.deepEqual(request.findings, remainingBlockingFindings);
 });
+
+for (const corrections of [false, true]) {
+  test(`incomplete findings override missing or complete manifests (corrections=${corrections})`, async t => {
+    const { status, request, tool, project, runId } = await reconcileFailedOctopusRun(t,
+      path => [`Correction loop hit the absolute round ceiling (1) with 1 blocking finding(s) remaining: ${path}`],
+      {
+        corrections, verification: corrections ? undefined : "incomplete",
+        reviewVerification: corrections ? "complete" : undefined,
+        findings: [{ severity:"normal", title:"Candidate only", verdict:corrections ? "unverified" : "confirmed" }],
+      });
+    assert.equal(status.outputRecovery.reviewVerification, "incomplete");
+    assert.equal(status.failureClass, "review_infrastructure_failed");
+    assert.match(request.findings.join("\n"), /Complete independent review/);
+    assert.doesNotMatch(request.findings.join("\n"), /Candidate only/);
+    const continued = detailsOf(await tool.execute("retry", { action:"start_followup", project, fromRunId:runId }));
+    assert.equal(continued.error, "followup_verification_incomplete");
+  });
+}

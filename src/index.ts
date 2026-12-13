@@ -113,7 +113,7 @@ const {
   pinContainedWikiDir, persistApprovedPlan, createImplementationRunnerSession,
   createImplementationObserverSession, updateImplementationObserverSession, finalizeObserverSessions,
   writePlanningPack, repositoryDeliveryMissingRequiredOutput, octopusAttemptPristine,
-  recoverPreservedAttemptStatus, resumeReviewInfrastructureFinalization, requiredValidationError, finalizeRepositoryDeliveryState,
+  recoverPreservedAttemptStatus, recheckVerification, resumeReviewInfrastructureFinalization, requiredValidationError, finalizeRepositoryDeliveryState,
   reconcileRepositoryDeliveryState, autoCommitCanonicalPlan, refreshLaunchedImplementationStatus,
   cycleRuntimeSummary, writeFinalValidationPack, runExternalFinalValidation, maybeRunCouncilEndgate,
   stopLaunchedImplementation, maybeHandleStalledRun, isExactBroadProjectRoot, prepareFollowUp,
@@ -378,6 +378,10 @@ async function projectCycle(params: CycleParameters | null | undefined): Promise
   const transition = checkActionTransition(action, status?.phase);
   if (!transition.ok) {
     return { project, runId, dir, ...transition, nextAction: "Inspect status and invoke only the action allowed for the current phase." };
+  }
+
+  if (action === "recheck_verification") {
+    return { project, runId, dir, ...await recheckVerification(dir, status) };
   }
 
   if (action === "resume_finalization") {

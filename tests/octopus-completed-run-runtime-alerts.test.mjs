@@ -127,9 +127,9 @@ test("A council-validated run is not delivered once a newer run of the project h
   ]);
   const status = JSON.parse(await readFile(validated.statusPath, "utf8"));
   await writeFile(validated.statusPath, JSON.stringify({ ...status, phase: "council_validated", councilDecision: "go" }, null, 2));
-  const newer = join(validated.statusPath, "..", "..", "octopus-completed-run-20991231000000000-zzzzzz");
+  const newer = join(validated.statusPath, "..", "..", "new-run");
   await mkdir(newer, { recursive: true });
-  await writeFile(join(newer, "status.json"), JSON.stringify({ phase: "waiting_external_plan" }));
+  await writeFile(join(newer, "status.json"), JSON.stringify({ phase: "waiting_external_plan", createdAt: "2099-12-31T00:00:00Z" }));
   assert.equal((await validated.reconcile({ autoFinalizeDelivery: true })).status.phase, "council_validated");
 });
 

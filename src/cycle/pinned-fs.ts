@@ -1,8 +1,8 @@
 import { lstat, mkdir, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { constants as fsConstants, existsSync } from "node:fs";
+import { constants as fsConstants } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { cleanId, idPathCandidates } from "../core/ids.js";
+import { cleanId } from "../core/ids.js";
 import { pathWithin as nfcPathWithin, containedRelativePath } from "../core/paths.js";
 
 export interface PinnedFsDeps {
@@ -20,11 +20,6 @@ export function createPinnedFs(deps: PinnedFsDeps) {
       if (typeof c !== "string" || !c) continue;
       const abs = resolve(c);
       if (pathWithin(projectsWikiRoot, abs) && abs !== wikiRootAbs) return abs;
-    }
-    for (const id of idPathCandidates(project || "default")) {
-      const candidate = resolve(join(projectsWikiRoot, id));
-      if (candidate === wikiRootAbs || !pathWithin(projectsWikiRoot, candidate)) continue;
-      if (existsSync(candidate)) return candidate;
     }
     let fallback = resolve(join(projectsWikiRoot, cleanId(project || "default")));
     if (!pathWithin(projectsWikiRoot, fallback) || fallback === wikiRootAbs) {

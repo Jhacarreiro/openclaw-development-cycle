@@ -47,7 +47,7 @@ export async function stopVerifiedProcessGroup(expected: ProcessIdentity | null 
   if (!expected) return { ok: false, reason: "runner_identity_missing" };
   const current = await readIdentity(expected.pid);
   if (current && (!sameProcess(expected, current) || expected.pid !== expected.pgid)) return { ok: false, reason: "runner_identity_changed" };
-  // Only a runner recorded as its session's leader gets session-wide signals; older identities get the group alone.
+  // Only a runner recorded as its session's leader gets session-wide signals.
   // While the runner lives it holds its pid, so the session is the run's. Once it is gone the id can be reused by an
   // unrelated session, so only members on the same boot that carry this launch's marker are taken as the run's.
   const leadsSession = expected.sid === expected.pid;

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import test from "node:test";
 import { acquireLock, createFilesystemStore } from "../dist/storage/filesystem.js";
-import { cleanId, legacyCleanId } from "../dist/core/ids.js";
+import { cleanId } from "../dist/core/ids.js";
 
 function unusedPid() {
   for (let pid = 100000; pid < 200000; pid += 1) {
@@ -106,18 +106,6 @@ test("fresh install writes the canonical sanitized run path", async (t) => {
   const names = await readdir(join(root, "runs"));
   assert.deepEqual(names, [cleanId("Project / One")]);
   assert.equal(store.runDir("Project / One", "Run #1"), runDir);
-});
-
-test("upgrade resolves legacy sanitized run paths", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "development-cycle-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const store = createFilesystemStore(root, () => new Date("2026-07-16T10:00:00.000Z"));
-  const legacy = join(root, "runs", "Project-One", "Run-1");
-  await mkdir(legacy, { recursive: true });
-  await writeFile(join(legacy, "status.json"), `${JSON.stringify({ phase: "planned", runId: "Run-1" }, null, 2)}\n`);
-  assert.equal(store.runDir("Project / One", "Run #1"), legacy);
-  const status = await store.loadJson(join(store.runDir("Project / One", "Run #1"), "status.json"));
-  assert.equal(status.phase, "planned");
 });
 
 test("updateStatus serializes two processes onto one status file", async (t) => {
@@ -228,18 +216,6 @@ test("stale-lock rename failure remains bounded and later acquire recovers", asy
   assert.equal(await recovered.isHeld(), true);
 });
 
-test("stale ownerless lock from interrupted legacy publication is recoverable", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "development-cycle-ownerless-lock-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const lockDir = join(root, ".status.lock");
-  await mkdir(lockDir);
-  const past = new Date(Date.now() - 10_000);
-  await utimes(lockDir, past, past);
-  const recovered = await acquireLock(lockDir, 300);
-  t.after(() => recovered.release());
-  assert.equal(await recovered.isHeld(), true);
-});
-
 test("crash before owner publication leaves only a nonblocking candidate directory", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "development-cycle-owner-publication-crash-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -312,7 +288,7 @@ test("delayed release does not remove a replacement lock", async (t) => {
   assert.match(await readFile(join(lockDir, "owner"), "utf8"), new RegExp(`^${process.pid}:`));
 });
 
-test("distinct raw run ids cannot claim a reserved canonical directory through legacy normalization", async (t) => {
+test("distinct raw run ids cannot claim a reserved canonical directory", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "development-cycle-marker-run-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = createFilesystemStore(root);
@@ -359,51 +335,7 @@ test("traversal-shaped digest suffixes cannot escape the storage root", async (t
   assert.equal(dir.startsWith(expectedRoot + sep), true, dir);
   assert.equal(dir.includes(".." + sep), false, dir);
 });
-test("legacy resolver rejects symlinked candidate directories", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "development-cycle-legacy-symlink-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const store = createFilesystemStore(root);
-
-  const rawProject = "Project / One";
-  const rawRun = "Run #1";
-  const legacyProject = legacyCleanId(rawProject);
-  const legacyRun = legacyCleanId(rawRun);
-  const runsRoot = join(root, "runs");
-  const outside = await mkdtemp(join(tmpdir(), "development-cycle-outside-legacy-"));
-  t.after(() => rm(outside, { recursive: true, force: true }));
-
-  await mkdir(join(outside, legacyRun), { recursive: true });
-  await mkdir(runsRoot, { recursive: true });
-  await symlink(outside, join(runsRoot, legacyProject), "dir");
-
-  const resolved = store.runDir(rawProject, rawRun);
-  assert.equal(resolved, join(runsRoot, cleanId(rawProject), cleanId(rawRun)));
-});
-
-test("legacy resolver preserves a complete project-run pair instead of mixing candidates", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "development-cycle-legacy-pair-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const store = createFilesystemStore(root);
-
-  const rawProject = "Project / One";
-  const rawRun = "Run #1";
-  const canonicalProject = cleanId(rawProject);
-  const canonicalRun = cleanId(rawRun);
-  const legacyProject = legacyCleanId(rawProject);
-  const legacyRun = legacyCleanId(rawRun);
-  const runsRoot = join(root, "runs");
-
-  const mixedA = join(runsRoot, canonicalProject, legacyRun);
-  const mixedB = join(runsRoot, legacyProject, canonicalRun);
-  const legacyPair = join(runsRoot, legacyProject, legacyRun);
-  await mkdir(mixedA, { recursive: true });
-  await mkdir(mixedB, { recursive: true });
-  await mkdir(legacyPair, { recursive: true });
-
-  assert.equal(store.runDir(rawProject, rawRun), legacyPair);
-});
-
-test("canonical fallback rejects a symlinked project parent when the run child is missing", async (t) => {
+test("canonical run path rejects a symlinked project parent when the run child is missing", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "development-cycle-canonical-parent-symlink-"));
   const outside = await mkdtemp(join(tmpdir(), "development-cycle-canonical-parent-outside-"));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -149,20 +149,16 @@ waiting_external_plan
 
 `start_corrections` remains available only for explicit/manual correction workflows; a final `revise` terminates the current plan as a partial delivery instead of automatically entering another correction loop. Mechanical validation can be rerun after a stopped or revised result, or when accepted evidence becomes stale. Those blocked outcomes can also be finalized as partial delivery.
 
-`review_infrastructure_failed` is deliberately narrow: it requires a non-zero Octopus attempt, a validated output handoff, and explicit contextual-review `No changes found to review` evidence. Its only recovery action is `resume_finalization`, which re-resolves the same Tangle manifest and rejects changed or untrusted output identity. It does not skip mechanical final validation.
+The dedicated `review_infrastructure_failed` recovery remains deliberately narrow: it requires a non-zero Octopus attempt, a trusted output handoff, and explicit contextual-review `No changes found to review` evidence. `resume_finalization` re-resolves the same Tangle manifest and rejects changed or untrusted output identity; it does not skip mechanical final validation. With repository delivery enabled, verified partial progress can first be preserved in a draft PR with remaining-work issues. An eligible recovery can still resume finalization after that publication. Other incomplete verifier results preserve validation work without promoting candidate findings to confirmed defects. See [partial delivery and continuation](partial-delivery-recovery.md).
 
 Successful mechanical validation records the attempt ID, implementation root, HEAD and a fingerprint of the index, tracked diff and untracked contents. Final GO and successful publication recheck existing evidence. Resumed review-infrastructure failures require this evidence; manual review flows that have never run mechanical validation retain their existing contract. Council completion alone does not mean acceptance: negative verdicts take precedence over pass phrases, unknown verdicts fail closed, and a STOP does not launch automatic corrections. Requested delivery classification can downgrade acceptance but cannot promote a failed phase to success.
-
-There are no legacy Octopus action or phase aliases in the public contract.
 
 Revalidation clears the earlier council verdict. Each council invocation searches only its own new output directory, so an empty or failed invocation cannot consume artifacts from a previous review.
 
 ## Process supervision
 
 Default status lookup and the run driver select the latest registered run by its
-persisted `createdAt`, including caller-supplied IDs. Legacy runs without usable
-creation metadata fall back to an embedded ID timestamp, then directory creation
-time (modification time only where creation time is unavailable). Reconciliation
+persisted `createdAt`, including caller-supplied IDs. Only runs with a valid creation timestamp participate. Reconciliation
 and log updates do not make an old timestamped run supersede a newer registered
 continuation. Project/run/status symlinks remain excluded from selection.
 

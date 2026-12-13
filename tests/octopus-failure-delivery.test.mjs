@@ -502,3 +502,23 @@ if (process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN) {
     await checkContinuation(t, "v0.2.1 Octopus plus explicit retry", partial, followup);
   });
 }
+
+test("initial stopped delivery uses the completed verifier report even before a correction summary exists", async t => {
+  const ctx = await setup(t, "verified-before-stop");
+  await preservedAttempt(ctx);
+  const results = join(ctx.home, ".claude-octopus", "results");
+  const path = join(results, `.tangle-${ctx.launched.implementationAttemptId}-git.json`);
+  const manifest = JSON.parse(await readFile(path, "utf8"));
+  const reviewFindings = join(results, "completed-review.json");
+  await writeFile(reviewFindings, JSON.stringify(completedReport));
+  await writeFile(path, JSON.stringify({ ...manifest, reviewVerification: "complete", reviewFindings }));
+  await stoppedState(ctx);
+  const { status, automaticFollowUp } = await reconcile(ctx);
+  assert.equal(status.phase, "closed_partial");
+  assert.equal(automaticFollowUp, null);
+  const request = JSON.parse(await readFile(ctx.deliveryMarker, "utf8"));
+  assert.equal(request.draft, true);
+  assert.equal(request.autoMerge, false);
+  assert.deepEqual(request.findings, ["Resolve confirmed finding (src/hello.ts:42): Handle a blank name — Trim whitespace before choosing the greeting."]);
+  t.diagnostic(JSON.stringify({ origin: "completed before stop", phase: status.phase, draft: request.draft, issuesRequested: request.findings }));
+});

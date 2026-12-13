@@ -19,7 +19,9 @@ partial preservation. A previously queued auto-merge is disabled.
 The draft links the remaining work through issues:
 
 - Verified remaining review findings each become an issue, without a twelve-item
-  cap. Long findings receive distinct stable titles.
+  cap. Long findings receive distinct stable titles. If a stop occurs after
+  verification and before the correction summary, recovery reads the verified
+  findings directly from that attempt's manifest and report.
 - When concrete verified residue is unavailable, issues require comparing the
   branch against every approved acceptance criterion, completing missing scope,
   recording mechanical validation, and completing independent review as needed.

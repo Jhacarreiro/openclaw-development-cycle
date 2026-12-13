@@ -22,7 +22,6 @@ export interface RepositoryDeliveryDeps {
   effectiveImplementationRoot: ReturnType<typeof createOctopusOutput>["effectiveImplementationRoot"];
   repositoryDeliveryMissingRequiredOutput: ReturnType<typeof createOctopusOutput>["repositoryDeliveryMissingRequiredOutput"];
   resolveOctopusAttemptOutput: ReturnType<typeof createOctopusOutput>["resolveOctopusAttemptOutput"];
-  verifiedReviewTasks: ReturnType<typeof createOctopusOutput>["verifiedReviewTasks"];
   inventoryPreservedOctopusOutput: ReturnType<typeof createOctopusOutput>["inventoryPreservedOctopusOutput"];
 }
 
@@ -75,7 +74,7 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     // Draft issues were necessarily generic while the verifier was pending.
     // Freeze verified tasks before releasing the hold, even if the original
     // report is subsequently changed or rotated away.
-    const verificationTasks = await deps.verifiedReviewTasks(current.handoff.verifiedFindingsPath);
+    const verificationTasks = current.handoff.verifiedTasks;
     if (!verificationTasks) return { ok: false, error: "followup_verification_incomplete" };
     const checkedAt = new Date().toISOString();
     await saveJson(join(dir, "verification_recheck.json"), { checkedAt, previous, current, pullRequest: pr, verificationTasks });
@@ -175,6 +174,11 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
         raw.push(`Review stopped after ${status.reviewNonConvergence.roundCeiling} correction round(s) with ${status.reviewNonConvergence.blockingCount} blocking finding(s) left, but the findings file could not be read: re-review this branch.`);
       }
     }
+    // A stop can occur between verifier completion and the non-convergence
+    // summary. The exact attempt's completed report already has the tasks.
+    const recovery = status?.outputRecovery;
+    if (recovery?.ok && recovery.reviewVerification !== "incomplete" && !residue?.length &&
+        Array.isArray(recovery.handoff?.verifiedTasks)) raw.push(...recovery.handoff.verifiedTasks);
     if (!raw.length && status?.outputRecovery?.ok) {
       raw.push("Compare the preserved branch with every acceptance criterion in the approved plan; retain completed work and implement only the remaining scope.");
       raw.push("Run the approved mechanical validation on the preserved branch, resolve failures, and record fresh evidence for its exact commit.");

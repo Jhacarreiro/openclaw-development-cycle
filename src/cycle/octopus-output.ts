@@ -62,9 +62,7 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
     return { findingsPath, doc, incomplete, complete };
   }
 
-  async function verifiedReviewTasks(reported: string) {
-    const { doc, complete } = await reviewDocument(reported);
-    if (!complete) return null;
+  function verifiedReviewTasks(doc: any) {
     return doc.findings
       .filter((f: any) => f.severity === "normal" && f.verdict !== "false-positive")
       .map((f: any) => {
@@ -117,10 +115,13 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
         return { ok: false, error: "octopus_output_checked_out_branch_mismatch", manifestPath, attemptId: safeAttemptId, manifestBranch: runBranch, actualBranch };
       }
       const review = await reviewDocument(String(manifest.reviewFindings || ""));
+      const reviewVerification = review.incomplete || (manifest.reviewFindings && !review.doc)
+        || ["incomplete", "pending"].includes(manifest.reviewVerification)
+        ? "incomplete" : manifest.reviewVerification === "complete" ? "complete" : "unknown";
+      const verified = review.complete && reviewVerification !== "incomplete";
       return { ok: true, attemptId: safeAttemptId, manifestPath, outputPath: outputPinned.realPath, sourceRepository: sourcePinned.realPath, sourceCommit: String(manifest.sourceCommit || "").trim() || null, runBranch,
-        verifiedFindingsPath: review.complete ? review.findingsPath : null,
-        reviewVerification: review.incomplete || (manifest.reviewFindings && !review.doc) || ["incomplete", "pending"].includes(manifest.reviewVerification)
-          ? "incomplete" : manifest.reviewVerification === "complete" ? "complete" : "unknown" };
+        verifiedFindingsPath: verified ? review.findingsPath : null, reviewVerification,
+        verifiedTasks: verified ? verifiedReviewTasks(review.doc) : null };
     } finally {
       await sourcePinned?.handle.close().catch(() => null);
       await manifestSourcePinned?.handle.close().catch(() => null);
@@ -290,5 +291,5 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
     }
   }
 
-  return { execGit, effectiveImplementationRoot, repositoryDeliveryMissingRequiredOutput, resolveOctopusAttemptOutput, verifiedReviewTasks, inventoryPreservedOctopusOutput, detectOctopusReviewInfrastructureFailure, detectOctopusReviewNonConvergence, octopusAttemptPristine };
+  return { execGit, effectiveImplementationRoot, repositoryDeliveryMissingRequiredOutput, resolveOctopusAttemptOutput, inventoryPreservedOctopusOutput, detectOctopusReviewInfrastructureFailure, detectOctopusReviewNonConvergence, octopusAttemptPristine };
 }

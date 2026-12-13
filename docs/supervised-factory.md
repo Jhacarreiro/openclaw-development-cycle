@@ -39,7 +39,8 @@ flowchart TD
 - A clean Git checkout and a separate trusted project documentation directory.
 - An Octopus installation configured through `DEVELOPMENT_CYCLE_OCTOPUS_ROOT`
   with `scripts/orchestrate.sh factory-prepare` and `factory-evaluate`,
-  version 1 manifests and the normal Tangle output handoff. Check the two
+  `scripts/lib/factory-stage.py inspect`, version 1 manifests and the
+  normal Tangle output handoff. Check the two
   commands with `--help`. A checkout with only the autonomous `factory`
   command cannot run this workflow. The cycle reports `factory_stages_unavailable`
   if the staged interface is missing. This check consumes no attempt and
@@ -123,7 +124,10 @@ development_cycle action=reconcile project=demo runId=<id> autoRunFinalValidatio
 3. Reconcile checks out no other branch. It validates the exact Tangle
    worktree, including the original base, attempt, repository, branch, all
    changed paths and non-ignored untracked files. Mechanical tests run there
-   before evaluation. Each criterion records its check index and result.
+   before evaluation. The cycle uses Factory's `inspect` before and after the
+   tests so the evaluator checks the same file bytes. Stop background writers
+   before handing the worktree to Factory. Each criterion records its check
+   index and result.
    A completed native review needs a readable verifier report. Confirmed or
    disputed blocking findings become draft tasks even when the verifier
    finished successfully. A claimed review with a missing report blocks

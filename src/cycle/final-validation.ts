@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { defaultValidationConfig, mergeValidationConfig, parseGitPorcelain, validationRuleMatches, type ValidationConfig } from "../core/validation-config.js";
 import { cleanId } from "../core/ids.js";
-import { factoryError, inspectFactoryCheckout, readContract, remainingTime, type FactoryContract } from "./factory-contract.js";
+import { factoryError, inspectFactoryCheckout, readContract, remainingTime, type FactoryContract, type FactoryCheckoutDeps } from "./factory-contract.js";
 import { captureCheckoutIdentity } from "../runtime/validation-evidence.js";
 import { execSupervisedCommand } from "../runtime/processes.js";
 import { readTextIfExists, excerpt, readJsonIfExists, execSummary } from "./files.js";
@@ -13,7 +13,7 @@ import type { createPinnedFs } from "./pinned-fs.js";
 import type { createOctopusOutput } from "./octopus-output.js";
 import type { createObserver } from "./observer.js";
 
-export interface FinalValidationDeps {
+export interface FinalValidationDeps extends FactoryCheckoutDeps {
   cycleRoot: string;
   wikiRoot: string;
   projectsWikiRoot: string;
@@ -24,7 +24,6 @@ export interface FinalValidationDeps {
   pinTrustedProjectRoot: ReturnType<typeof createPinnedFs>["pinTrustedProjectRoot"];
   readAllowedTextFile: ReturnType<typeof createPinnedFs>["readAllowedTextFile"];
   pinContainedWikiDir: ReturnType<typeof createPinnedFs>["pinContainedWikiDir"];
-  resolveOctopusAttemptOutput: ReturnType<typeof createOctopusOutput>["resolveOctopusAttemptOutput"];
   effectiveImplementationRoot: ReturnType<typeof createOctopusOutput>["effectiveImplementationRoot"];
   collectObserverSessions: ReturnType<typeof createObserver>["collectObserverSessions"];
 }
@@ -229,7 +228,7 @@ export function createFinalValidation(deps: FinalValidationDeps) {
           throw new Error("factory_output_identity_mismatch");
         }
         status = { ...status, implementationOutputHandoff: current };
-        beforeValidation = (await inspectFactoryCheckout(status, factoryContract, validationRoot, deps.resolveOctopusAttemptOutput)).fingerprint;
+        beforeValidation = (await inspectFactoryCheckout(status, factoryContract, validationRoot, deps)).fingerprint;
         return { config: factoryContract.validation, path: "approved_factory_contract", rejectedValidationConfigPath: null, error: null };
       } catch (error) {
         return { config: defaultValidationConfig(), path: "approved_factory_contract", rejectedValidationConfigPath: null, error: factoryError(error) };
@@ -291,9 +290,10 @@ export function createFinalValidation(deps: FinalValidationDeps) {
     let validationEvidence: any = null;
     if (failures.length === 0) {
       try {
-        const identity = await captureCheckoutIdentity(validationRoot);
-        if (factoryContract && (identity.fingerprint !== beforeValidation ||
-          (await inspectFactoryCheckout(status, factoryContract, validationRoot, deps.resolveOctopusAttemptOutput)).fingerprint !== beforeValidation)) {
+        const { head, fingerprint } = factoryContract
+          ? await inspectFactoryCheckout(status, factoryContract, validationRoot, deps)
+          : await captureCheckoutIdentity(validationRoot);
+        if (factoryContract && fingerprint !== beforeValidation) {
           throw new Error("factory_checkout_changed_during_validation");
         }
         validationEvidence = {
@@ -301,7 +301,7 @@ export function createFinalValidation(deps: FinalValidationDeps) {
           attemptId: String(status?.correctionsAttemptId || status?.implementationAttemptId || ""),
           implementationRoot,
           generatedAt: new Date().toISOString(),
-          identity,
+          identity: { head, fingerprint },
         };
       } catch (error: any) {
         failures.push({ check: "validationIdentity", severity: "stop", reason: String(error?.message || error) });

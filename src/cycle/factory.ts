@@ -13,11 +13,10 @@ import type { createFinalValidation } from "./final-validation.js";
 import type { createPinnedFs } from "./pinned-fs.js";
 import {
   evidenceRoot, factoryError, factoryReviewPolicy, inspectFactoryCheckout, readContract, readEvidence, readPreparation,
-  remainingTime, sourceHead, verifiedFactoryResult, type FactoryContract, type FactoryState, type ResolveHandoff,
+  remainingTime, sourceHead, verifiedFactoryResult, type FactoryContract, type FactoryState, type FactoryCheckoutDeps,
 } from "./factory-contract.js";
 
-interface FactoryDeps {
-  resolveOctopusAttemptOutput: ResolveHandoff;
+interface FactoryDeps extends FactoryCheckoutDeps {
   maybeRunCouncilEndgate: ReturnType<typeof createCouncil>["maybeRunCouncilEndgate"];
   cycleRoot: string;
   implementationConfig: DevelopmentCycleConfig["implementation"];
@@ -72,6 +71,7 @@ export function createFactory(deps: FactoryDeps) {
     if (!implementationConfig.octopusRoot) throw new Error("factory_stages_unavailable");
     try {
       await access(join(scripts, "lib", "factory-stages.sh"), constants.R_OK);
+      await access(join(scripts, "lib", "factory-stage.py"), constants.R_OK);
       await access(executable, constants.X_OK);
     } catch { throw new Error("factory_stages_unavailable"); }
   }
@@ -85,7 +85,8 @@ export function createFactory(deps: FactoryDeps) {
         env: {
           ...process.env, PATH: `${DEVELOPMENT_CYCLE_BIN_DIR}:${process.env.PATH || ""}`,
           OCTOPUS_FACTORY_SATISFACTION_TARGET: String(contract.target), OCTOPUS_FACTORY_MAX_RETRIES: "0",
-          OCTOPUS_CODEX_SANDBOX: implementationConfig.octopusSandbox, OCTOPUS_OVERSIZE_STRATEGY: "fail",
+          OCTOPUS_CODEX_SANDBOX: "read-only", DEVELOPMENT_CYCLE_CODEX_APP_SERVER_SANDBOX: "read-only",
+          OCTOPUS_OVERSIZE_STRATEGY: "fail",
         },
       });
     } catch (error: any) {
@@ -179,13 +180,13 @@ export function createFactory(deps: FactoryDeps) {
       if (!pinned) throw new Error("factory_output_untrusted");
       const contract = await readContract(cycleRoot, state);
       const prepared = await readPreparation(cycleRoot, state, contract);
-      const snapshot = await inspectFactoryCheckout(status, contract, pinned.procPath, deps.resolveOctopusAttemptOutput);
+      const snapshot = await inspectFactoryCheckout(status, contract, pinned.procPath, deps);
       if (status.externalValidationDecision !== "go" ||
         !validationEvidenceMatches(status.validationEvidence, status.implementationAttemptId, pinned.realPath, snapshot)) {
         throw new Error("validation_evidence_stale");
       }
       if (state.evaluation) {
-        await verifiedFactoryResult(cycleRoot, status, pinned.procPath, deps.resolveOctopusAttemptOutput);
+        await verifiedFactoryResult(cycleRoot, status, pinned.procPath, deps);
         if (status.phase === "factory_evaluation_failed") {
           status = await cycleStatus(dir, { ok: true, factory: { ...state, stage: "evaluated" },
             phase: status.councilDecision === "go" ? "council_validated" : "external_validation_passed",
@@ -199,7 +200,7 @@ export function createFactory(deps: FactoryDeps) {
       ]);
       const summary = verifyEvaluation(JSON.parse(raw), prepared.record, state.preparation!.digest, snapshot);
       await readPreparation(cycleRoot, state, contract);
-      const after = await inspectFactoryCheckout(status, contract, pinned.procPath, deps.resolveOctopusAttemptOutput);
+      const after = await inspectFactoryCheckout(status, contract, pinned.procPath, deps);
       if (after.fingerprint !== snapshot.fingerprint) throw new Error("validation_evidence_stale");
       const { automatic, councilRequired } = factoryReviewPolicy(policy, prepared.record, status);
       const evaluation = { id, digest, base: contract.base, attemptId: status.implementationAttemptId,
@@ -243,7 +244,7 @@ export function createFactory(deps: FactoryDeps) {
     const pinned = await pinTrustedProjectRoot(String(status.outputPath || ""));
     try {
       if (!pinned) throw new Error("factory_output_untrusted");
-      const { contract, councilRequired, automatic } = await verifiedFactoryResult(cycleRoot, status, pinned.procPath, deps.resolveOctopusAttemptOutput);
+      const { contract, councilRequired, automatic } = await verifiedFactoryResult(cycleRoot, status, pinned.procPath, deps);
       if (councilRequired && status.phase !== "council_validated") {
         if (params.autoRunCouncilReview !== true || await superseded()) return result();
         // One correction authority. A revision continues from the preserved PR.
@@ -253,7 +254,7 @@ export function createFactory(deps: FactoryDeps) {
         });
         status = council?.status || status;
         if (status.phase !== "council_validated") return result();
-        await verifiedFactoryResult(cycleRoot, status, pinned.procPath, deps.resolveOctopusAttemptOutput);
+        await verifiedFactoryResult(cycleRoot, status, pinned.procPath, deps);
       }
       if (councilRequired && status.councilDecision !== "go") return result();
       if (automatic && params.autoFinalizeDelivery === true && status.pendingDecision?.status !== "pending" && !await superseded()) {

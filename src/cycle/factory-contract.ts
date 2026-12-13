@@ -3,11 +3,14 @@ import { open, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { sha256, verifyEvaluation, verifyPreparation, type Criterion, type FactoryPolicy, type FactoryPreparation } from "../core/functional-specification.js";
 import { validationRuleMatches, type ValidationConfig } from "../core/validation-config.js";
-import { captureCheckoutIdentity, validationEvidenceMatches } from "../runtime/validation-evidence.js";
+import { validationEvidenceMatches } from "../runtime/validation-evidence.js";
 import { execFileAsync } from "./exec.js";
 import type { createOctopusOutput } from "./octopus-output.js";
 
-export type ResolveHandoff = ReturnType<typeof createOctopusOutput>["resolveOctopusAttemptOutput"];
+export interface FactoryCheckoutDeps {
+  resolveOctopusAttemptOutput: ReturnType<typeof createOctopusOutput>["resolveOctopusAttemptOutput"];
+  implementationConfig: { octopusRoot: string };
+}
 
 export interface FactoryContract {
   specHash: string;
@@ -118,8 +121,8 @@ export async function sourceHead(root: string) {
 // Follow-ups start at the preserved PR head. Scope and quality still cover
 // the whole delivery from the originally approved baseline.
 export async function inspectFactoryCheckout(status: any, contract: FactoryContract, root: string,
-  resolveHandoff: ResolveHandoff, partial = false) {
-  const handoff = await resolveHandoff(status.projectRoot, status.implementationAttemptId);
+  deps: FactoryCheckoutDeps, partial = false) {
+  const handoff = await deps.resolveOctopusAttemptOutput(status.projectRoot, status.implementationAttemptId);
   const recorded = status.implementationOutputHandoff;
   const source = status.followUp?.commit || contract.base;
   const expectedBranch = `octopus/run/${status.implementationAttemptId}/integration`;
@@ -143,11 +146,13 @@ export async function inspectFactoryCheckout(status: any, contract: FactoryContr
   if (await common(contract.sourceRoot) !== await common(root)) throw new Error("factory_output_repository_mismatch");
   await git(root, "merge-base", "--is-ancestor", contract.base, source);
   await git(root, "merge-base", "--is-ancestor", source, "HEAD");
-  const files = [
-    ...(await git(root, "diff", "--name-only", "--no-renames", "-z", contract.base, "--")).split("\0"),
-    ...(await git(root, "ls-files", "--others", "--exclude-standard", "-z")).split("\0"),
-  ];
-  const changedFiles = [...new Set(files.filter(Boolean))].sort();
+  // Use the same on-disk identity as the evaluator, including files that Git normalizes.
+  const head = (await git(root, "rev-parse", "HEAD")).trim();
+  const helper = join(deps.implementationConfig.octopusRoot, "scripts/lib/factory-stage.py");
+  const { stdout } = await execFileAsync("python3", ["-I", helper, "inspect", contract.base, head], { cwd: root, timeout: 30000 });
+  const { root: inspectedRoot, base, head: inspectedHead, fingerprint, changedFiles } = JSON.parse(stdout);
+  if (inspectedRoot !== status.outputPath || base !== contract.base || inspectedHead !== head ||
+      !/^[0-9a-f]{64}$/.test(fingerprint) || !Array.isArray(changedFiles)) throw new Error("factory_output_identity_mismatch");
   if (!changedFiles.length) throw new Error("factory_no_changes");
   // A net diff can hide a staged change or a path later deleted on the branch.
   // Include both sides of renames and all parent histories when checking scope.
@@ -161,7 +166,7 @@ export async function inspectFactoryCheckout(status: any, contract: FactoryContr
     || validationRuleMatches(path, [...contract.validation.forbiddenPaths, ...contract.validation.protectedDirty]))) {
     throw new Error("factory_scope_exceeded");
   }
-  return { root: status.outputPath as string, base: contract.base, ...await captureCheckoutIdentity(root), changedFiles };
+  return { root: inspectedRoot, base, head, fingerprint, changedFiles };
 }
 
 export function remainingTime(state: FactoryState, contract: FactoryContract) {
@@ -170,7 +175,7 @@ export function remainingTime(state: FactoryState, contract: FactoryContract) {
   return remaining;
 }
 
-export async function verifiedFactoryResult(cycleRoot: string, status: any, root: string, resolveHandoff: ResolveHandoff) {
+export async function verifiedFactoryResult(cycleRoot: string, status: any, root: string, deps: FactoryCheckoutDeps) {
   const state: FactoryState = status.factory;
   const evaluation = state.evaluation;
   if (!evaluation?.digest || evaluation.attemptId !== status.implementationAttemptId ||
@@ -184,7 +189,7 @@ export async function verifiedFactoryResult(cycleRoot: string, status: any, root
     throw new Error("factory_mandatory_checks_incomplete");
   }
   const prepared = await readPreparation(cycleRoot, state, contract);
-  const snapshot = await inspectFactoryCheckout(status, contract, root, resolveHandoff);
+  const snapshot = await inspectFactoryCheckout(status, contract, root, deps);
   if (!validationEvidenceMatches(status.validationEvidence, status.implementationAttemptId, snapshot.root, snapshot)) throw new Error("validation_evidence_stale");
   const path = join(evidenceRoot(cycleRoot, state, evaluation.id), "evaluation.json");
   const record = JSON.parse(await readEvidence(path, evaluation.digest));

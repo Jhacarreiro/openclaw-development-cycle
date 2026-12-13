@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -64,8 +64,12 @@ async function setup(t, policy = {}, settings = {}, options = {}) {
   await configure(settings);
   const events = async () => (await text(join(octopusRoot, "events")).catch(() => "")).trim().split("\n").filter(Boolean);
   await writeFile(join(octopusRoot, "scripts/lib/factory-stages.sh"), "");
+  const helper = join(octopusRoot, "scripts/lib/factory-stage.py");
+  const fixture = resolve("tests/helpers/factory-stage-fixture.mjs");
+  if (options.script) await copyFile(join(process.env.DEVELOPMENT_CYCLE_TEST_OCTOPUS_ROOT, "scripts/lib/factory-stage.py"), helper);
+  else await writeFile(helper, `import os, sys\nos.execv(${JSON.stringify(process.execPath)}, ${JSON.stringify([process.execPath, fixture])} + sys.argv[1:])\n`);
   await writeFile(join(octopusRoot, "scripts/orchestrate.sh"),
-    options.script || `#!/bin/sh\nexec "${process.execPath}" "${resolve("tests/helpers/factory-stage-fixture.mjs")}" "$@"\n`, { mode: 0o755 });
+    options.script || `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`, { mode: 0o755 });
   await writeFile(supervisor, `import json, os, sys
 pid = os.getppid()
 if sys.argv[-1] == 'ping': print(json.dumps({'ok': True, 'subreaper': True, 'pid': pid}))

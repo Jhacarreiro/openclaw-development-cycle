@@ -7,6 +7,18 @@ import { sha256 } from "../../dist/core/functional-specification.js";
 import { captureCheckoutIdentity } from "../../dist/runtime/validation-evidence.js";
 
 const args = process.argv.slice(2);
+async function inspect(base, head) {
+  const git = (...params) => execFileSync("git", params, { encoding: "utf8" }).split("\0").filter(Boolean);
+  const changedFiles = [...git("diff", "--name-only", "--no-renames", "-z", base, "--"),
+    ...git("ls-files", "--others", "--exclude-standard", "-z")];
+  const checkout = { root: process.cwd(), base, ...await captureCheckoutIdentity(process.cwd()), changedFiles };
+  if (checkout.head !== head) process.exit(3);
+  return checkout;
+}
+if (args[0] === "inspect") {
+  console.log(JSON.stringify(await inspect(args[1], args[2])));
+  process.exit(0);
+}
 const get = key => args[args.indexOf(key) + 1];
 const root = get("--dir");
 const mode = args[2];
@@ -46,11 +58,8 @@ if (mode === "factory-prepare") {
   const manifest = await readFile(join(get("--prepared"), "preparation.json"), "utf8");
   if (sha256(manifest) !== get("--digest")) process.exit(2);
   const { target, holdoutIds } = JSON.parse(manifest);
-  const git = (...params) => execFileSync("git", params, { encoding: "utf8" }).split("\0").filter(Boolean);
-  const changedFiles = [...git("diff", "--name-only", "--no-renames", "-z", get("--base"), "--"),
-    ...git("ls-files", "--others", "--exclude-standard", "-z")];
-  const checkout = { root, base: get("--base"), ...await captureCheckoutIdentity(root), changedFiles };
-  if (checkout.head !== get("--head")) process.exit(3);
+  if (process.env.DEVELOPMENT_CYCLE_CODEX_APP_SERVER_SANDBOX !== "read-only") process.exit(4);
+  const checkout = await inspect(get("--base"), get("--head"));
   if (scenario.stale) checkout.fingerprint = "0".repeat(64);
   if (scenario.mutate) await appendFile(join(root, "src", "hello.txt"), "extra\n");
   const holdouts = holdoutIds.map(id => ({

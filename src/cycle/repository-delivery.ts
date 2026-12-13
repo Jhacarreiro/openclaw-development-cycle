@@ -6,13 +6,13 @@ import { inferDeliveryClassification } from "../core/delivery-classification.js"
 import { captureCheckoutIdentity, validationEvidenceMatches } from "../runtime/validation-evidence.js";
 import { execSupervisedCommand } from "../runtime/processes.js";
 import { excerpt } from "./files.js";
-import { factoryError, inspectFactoryCheckout, readContract, verifiedFactoryResult } from "./factory-contract.js";
+import { factoryError, inspectFactoryCheckout, readContract, verifiedFactoryResult, type FactoryCheckoutDeps } from "./factory-contract.js";
 import type { createCycleStore } from "./cycle-store.js";
 import type { createPinnedFs } from "./pinned-fs.js";
 import type { createOctopusOutput } from "./octopus-output.js";
 import type { DevelopmentCycleConfig } from "../config.js";
 
-export interface RepositoryDeliveryDeps {
+export interface RepositoryDeliveryDeps extends FactoryCheckoutDeps {
   cycleRoot: string;
   repositoryDeliveryConfig: DevelopmentCycleConfig["repositoryDelivery"];
   loadJson: ReturnType<typeof createCycleStore>["loadJson"];
@@ -23,7 +23,6 @@ export interface RepositoryDeliveryDeps {
   execGit: ReturnType<typeof createOctopusOutput>["execGit"];
   effectiveImplementationRoot: ReturnType<typeof createOctopusOutput>["effectiveImplementationRoot"];
   repositoryDeliveryMissingRequiredOutput: ReturnType<typeof createOctopusOutput>["repositoryDeliveryMissingRequiredOutput"];
-  resolveOctopusAttemptOutput: ReturnType<typeof createOctopusOutput>["resolveOctopusAttemptOutput"];
   inventoryPreservedOctopusOutput: ReturnType<typeof createOctopusOutput>["inventoryPreservedOctopusOutput"];
 }
 
@@ -234,7 +233,7 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     try {
       if (status.factory) {
         try {
-          const { councilRequired } = await verifiedFactoryResult(deps.cycleRoot, status, pinned.procPath, resolveOctopusAttemptOutput);
+          const { councilRequired } = await verifiedFactoryResult(deps.cycleRoot, status, pinned.procPath, deps);
           if (councilRequired && status.councilDecision !== "go") return "factory_council_required";
           return null;
         } catch (error) { return factoryError(error); }
@@ -270,7 +269,7 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       if (!pinned) return { ok: false, classification, error: "factory_output_untrusted" };
       try {
         const contract = await readContract(deps.cycleRoot, status.factory);
-        if (classification === "partial") await inspectFactoryCheckout(status, contract, pinned.procPath, resolveOctopusAttemptOutput, true);
+        if (classification === "partial") await inspectFactoryCheckout(status, contract, pinned.procPath, deps, true);
         approvedBaseline = contract.base;
       } catch (error) {
         return { ok: false, classification, error: factoryError(error) };

@@ -63,7 +63,7 @@ if (req.operation === "status") {
   const prRef = existing?.pullRequest?.number || existing?.pullRequest?.url || existing?.pullRequest || null;
   if (!prRef) throw new Error("repository_delivery_status_missing_pull_request");
   const repository = run("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
-  const pullRequest = JSON.parse(run("gh", ["pr", "view", String(prRef), "--json", "number,url,state,mergedAt"]));
+  const pullRequest = JSON.parse(run("gh", ["pr", "view", String(prRef), "--json", "number,url,state,mergedAt,isDraft"]));
   const merged = pullRequest.state === "MERGED" || Boolean(pullRequest.mergedAt);
   process.stdout.write(JSON.stringify({
     ok: true,
@@ -186,7 +186,9 @@ function holdPartial(pr) {
   if (req.classification !== "partial" || pr?.state !== "OPEN") return;
   const ref = String(pr.number);
   if (!pr.isDraft) run("gh", ["pr", "ready", ref, "--undo"]);
-  const current = JSON.parse(run("gh", ["pr", "view", ref, "--json", "autoMergeRequest"]));
+  const current = JSON.parse(run("gh", ["pr", "view", ref, "--json", "autoMergeRequest,isDraft"]));
+  if (current.isDraft !== true) throw new Error("partial_pull_request_not_draft");
+  pr.isDraft = true;
   if (current.autoMergeRequest) run("gh", ["pr", "merge", ref, "--disable-auto"]);
 }
 // Check before pushing: commits pushed to a closed or merged PR's branch
@@ -306,6 +308,14 @@ if (req.classification === "partial") {
 
 if (req.classification === "success" && pullRequest?.isDraft) {
   run("gh", ["pr", "ready", String(pullRequest.number)]);
+  // Persist the state after the transition, including when a caller disables
+  // automatic merge. The pre-transition response still describes a draft.
+  const ready = findPullRequest();
+  checkFollowUp(ready, true);
+  if (!ready || ready.number !== pullRequest.number || ready.headRefOid !== commit || ready.isDraft !== false) {
+    throw new Error("pull_request_readiness_not_confirmed");
+  }
+  pullRequest = ready;
 }
 
 // When a follow-up run succeeds, the PR now carries the whole delivery: give

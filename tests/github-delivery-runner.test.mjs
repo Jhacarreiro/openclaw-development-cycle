@@ -36,8 +36,10 @@ else if(a[0]==="pr"&&a[1]==="view") {
   const merged=process.env.TEST_PR_MERGED==="1";
   const pushed=fs.existsSync(d+"/git-push-env.json");
   const overrides=JSON.parse((pushed?process.env.TEST_AFTER_PUSH:process.env.TEST_BEFORE_PUSH)||"{}");
-  process.stdout.write(JSON.stringify({number:42,url:"https://github.test/acme/demo/pull/42",state:merged?"MERGED":"OPEN",isDraft:fs.existsSync(d+"/draft")||process.env.TEST_PR_DRAFT==="1",mergedAt:merged?"2026-08-20T17:00:00Z":null,autoMergeRequest:process.env.TEST_PR_AUTO_MERGE==="1"?{mergeMethod:"SQUASH"}:null,
+  process.stdout.write(JSON.stringify({number:42,url:"https://github.test/acme/demo/pull/42",state:merged?"MERGED":"OPEN",isDraft:!fs.existsSync(d+"/ready")&&(fs.existsSync(d+"/draft")||process.env.TEST_PR_DRAFT==="1"),mergedAt:merged?"2026-08-20T17:00:00Z":null,autoMergeRequest:process.env.TEST_PR_AUTO_MERGE==="1"?{mergeMethod:"SQUASH"}:null,
     headRefName:"feat/test",headRefOid:pushed?"abc123def456":"a".repeat(40),baseRefName:"main",isCrossRepository:false,...overrides}));
+} else if(a[0]==="pr"&&a[1]==="ready") {
+  if(process.env.TEST_SKIP_TRANSITION!=="1") fs.writeFileSync(d+(a.includes("--undo")?"/draft":"/ready"),"1");
 } else if(a[0]==="pr"&&a[1]==="create") {
   fs.writeFileSync(d+"/pr","1");
   if(a.includes("--draft")) fs.writeFileSync(d+"/draft","1");
@@ -139,7 +141,8 @@ const followUp = {
 test("a validated continuation marks its draft ready before queuing merge", async () => {
   const f = await fixture("");
   await writeFile(join(f.state,"pr"),"1");
-  await runFixture(f, followUp, { TEST_PR_DRAFT:"1" });
+  const result = await runFixture(f, followUp, { TEST_PR_DRAFT:"1" });
+  assert.equal(result.pullRequest.isDraft, false);
   const calls = (await readFile(join(f.state,"gh.log"),"utf8")).trim().split("\n").map(JSON.parse);
   assert.equal(calls.find(a => a[0]==="pr" && a[1]==="view")[2], "42");
   const ready = calls.findIndex(a => a[0]==="pr" && a[1]==="ready" && !a.includes("--undo"));
@@ -147,6 +150,23 @@ test("a validated continuation marks its draft ready before queuing merge", asyn
   assert.ok(ready >= 0 && merge > ready);
   assert.equal(calls[merge].at(-2), "--match-head-commit");
   assert.equal(calls[merge].at(-1), "abc123def456");
+});
+
+test("readiness must be observable on the same head before publishing a completed continuation", async () => {
+  const f = await fixture("");
+  await writeFile(join(f.state,"pr"),"1");
+  await assert.rejects(runFixture(f, followUp, { TEST_PR_DRAFT:"1", TEST_SKIP_TRANSITION:"1" }), /readiness_not_confirmed/);
+  assert.doesNotMatch(await readFile(join(f.state, "gh.log"), "utf8"), /"pr","merge"/);
+});
+
+test("a continued partial delivery confirms draft state before updating the branch", async () => {
+  const f = await fixture("");
+  await writeFile(join(f.state,"pr"),"1");
+  const partial = { ...followUp, classification: "partial", autoMerge: false };
+  await assert.rejects(runFixture(f, partial, { TEST_SKIP_TRANSITION:"1" }), /partial_pull_request_not_draft/);
+  assert.doesNotMatch(await readFile(join(f.state, "git.log"), "utf8"), /"push"/);
+  const result = await runFixture(f, partial);
+  assert.equal(result.pullRequest.isDraft, true);
 });
 
 test("a follow-up refuses a different PR, branch, repository, base, state or revision before push", async () => {

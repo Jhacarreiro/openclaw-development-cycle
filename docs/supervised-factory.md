@@ -65,7 +65,21 @@ Use one nonempty Markdown section for each of `## Purpose`, `## Actors`,
 `## Behaviors`, `## Constraints`, `## Dependencies` and `## Acceptance`
 (or `## Acceptance criteria`). Give every acceptance criterion a unique
 uppercase ID such as `- [AC-1] MUST display a greeting.` At least one MUST
-is required. Each MUST needs a corresponding command in `factory.checks`.
+is required. Give each MUST a command or set a project-wide default in
+`validation.json`. For example, when the project's existing test suite covers
+all mandatory behaviors, this policy can be reused across specifications.
+
+```json
+{
+  "commands": ["git diff --check", "npm test"],
+  "factory": { "allowedPaths": ["src/"], "checks": { "*": "npm test" } }
+}
+```
+
+An explicit criterion ID overrides `*`. Approval freezes the resolved mapping.
+The same command runs once, even if it is also in `commands`. Each covered
+criterion references that shared result. A suite pass alone cannot establish
+that it exercises a specific behavior. Independent evaluation still runs.
 SHOULD criteria may be assessed without a separate command. All configured
 commands must pass, including any you assign to SHOULD criteria. Executable
 checks come from the trusted configuration. The specification supplies text.
@@ -74,7 +88,7 @@ Use a standalone `Satisfaction Target: 0.90` line to request a higher floor.
 | Field in `factory` | Default | Effect |
 | --- | --- | --- |
 | `allowedPaths` | Required | Exact repository-relative file names or directory prefixes ending in `/`. No globs. Existing protected and forbidden paths still apply. |
-| `checks` | Required | Criterion ID to project command. Unknown IDs are rejected. Duplicate commands run once. |
+| `checks` | Required | Criterion ID to project command. `*` covers other MUSTs. Unknown IDs are rejected. Duplicate commands run once. |
 | `risk` | `standard` | `low`, `standard` or `high`. High risk always requires an explicit final decision after Council. |
 | `skipLowRiskCouncil` | `false` | Allow low-risk work to skip Council with complete native review and a passing specification quality score. |
 | `autoAccept` | `false` | Allow an automatic go with complete review, passing specification quality, low or standard risk and no pending decision. Required Council must also pass. |

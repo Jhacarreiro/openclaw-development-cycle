@@ -194,6 +194,21 @@ test("contract requires unique criteria, bounded policy, a real check per MUST a
   ]) assert.throws(() => parseFactoryPolicy({ ...base, ...patch }, criteria), /factory_policy_invalid/);
 });
 
+test("a trusted default covers mandatory criteria once and respects explicit checks", async t => {
+  const criteria = parseFunctionalSpecification(spec).criteria;
+  const policy = { allowedPaths: ["src/"], checks: { "*": "npm test", "AC-1": "npm run greeting" } };
+  assert.deepEqual(parseFactoryPolicy(policy, criteria).checks, { "AC-1": "npm run greeting" });
+  assert.throws(() => parseFactoryPolicy({ ...policy, checks: { "*": " " } }, criteria), /invalid_checks/);
+  const ctx = await setup(t, { checks: { "*": "git diff --check" } });
+  success(await ctx.record({ planText: spec.replace("SHOULD", "MUST") }));
+  await write(ctx.validation, { factory: { checks: { "*": "exit 1" } } });
+  await ctx.deliver();
+  const result = await ctx.reconcile({ autoRunFinalValidation: true });
+  assert.equal(result.automaticValidation.commandResults.length, 1);
+  assert.deepEqual(result.status.criterionEvidence.map(c => [c.id, c.commandIndex, c.passed]),
+    [["AC-1", 0, true], ["AC-2", 0, true]]);
+});
+
 test("approval freezes project checks, criteria, source and adapter without accepting force overrides", async t => {
   const ctx = await setup(t);
   assert.equal((await ctx.record({ force: true, planText: "draft" })).error, "factory_spec_missing_purpose");

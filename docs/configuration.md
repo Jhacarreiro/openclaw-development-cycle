@@ -65,7 +65,9 @@ See [Implementation adapters](adapters.md).
 
 For Octopus functional specifications, put a `factory` object alongside
 `commands` in the trusted project `validation.json`. Its `allowedPaths`
-and `checks` are required. The cycle freezes this policy at approval. To
+and `checks` are required. For a shared project suite use `"checks": {"*": "npm test"}`.
+Explicit checks override that default for their criterion. The cycle freezes
+the resolved checks at approval. To
 use automatic acceptance, opt in with `autoAccept` and allow automatic
 final steps. Publication and merging remain separate repository settings.
 See [Supervised Factory](supervised-factory.md) for staged interface

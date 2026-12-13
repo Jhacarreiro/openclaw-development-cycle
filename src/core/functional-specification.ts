@@ -76,14 +76,20 @@ export function parseFactoryPolicy(input: unknown, criteria: Criterion[]): Facto
     typeof p !== "string" || !p.trim() || p !== p.trim() || /[\\\0\r\n*?]/.test(p)
     || p.replace(/\/$/, "").split("/").some(part => ["", ".", "..", ".git"].includes(part)))) return invalid("allowedPaths");
   if (!policy.checks || typeof policy.checks !== "object" || Array.isArray(policy.checks)) return invalid("checks");
+  // Resolve the project default once. Only concrete approved IDs enter the contract.
+  const checks: Record<string, string> = {};
   for (const [id, check] of Object.entries(policy.checks)) {
-    if (!criteria.some(c => c.id === id) || typeof check !== "string" || !check.trim()) return invalid("checks");
+    if (typeof check !== "string" || !check.trim()) return invalid("checks");
+    if (id === "*") continue;
+    if (!criteria.some(c => c.id === id)) return invalid("checks");
+    checks[id] = check;
   }
-  for (const criterion of criteria) {
-    if (criterion.priority === "MUST" && !Object.hasOwn(policy.checks, criterion.id)) {
-      throw new Error("factory_missing_check_" + criterion.id);
-    }
+  for (const { id, priority } of criteria) {
+    if (priority !== "MUST" || Object.hasOwn(checks, id)) continue;
+    if (!Object.hasOwn(policy.checks, "*")) throw new Error("factory_missing_check_" + id);
+    checks[id] = policy.checks["*"];
   }
+  policy.checks = checks;
   for (const [key, cap] of [["maxImplementations", 10], ["maxEvaluations", 20], ["maxElapsedSeconds", 604800], ["stageTimeoutSeconds", 3600]] as const) {
     if (!Number.isSafeInteger(policy[key]) || policy[key] < 1 || policy[key] > cap) return invalid(key);
   }

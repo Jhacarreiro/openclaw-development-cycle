@@ -55,11 +55,22 @@ else if(a[0]==="api"&&a.includes("PATCH")) {
   fs.copyFileSync(a[a.indexOf("--body-file")+1],d+"/body");
   if(a.includes("--draft")) fs.writeFileSync(d+"/draft","1");
   process.stdout.write("https://github.test/acme/demo/pull/42\\n");
-} else if(a[0]==="issue"&&a[1]==="list") process.stdout.write(process.env.TEST_ISSUES||"[]");
+} else if(a[0]==="issue"&&a[1]==="list") {
+  if(process.env.TEST_ISSUE_LIST_FAIL==="1") process.exit(1);
+  process.stdout.write(process.env.TEST_ISSUES||"[]");
+} else if(a[0]==="issue"&&a[1]==="view") {
+  if(process.env.TEST_ISSUE_READ_FAIL===a[2]) process.exit(1);
+  const issue=JSON.parse(fs.readFileSync(d+"/issue-"+a[2],"utf8"));
+  if(process.env.TEST_ISSUE_CLOSED===a[2]) issue.state="CLOSED";
+  if(process.env.TEST_ISSUE_UNLINKED===a[2]) issue.body="";
+  process.stdout.write(JSON.stringify(issue));
+}
 else if(a[0]==="issue"&&a[1]==="create") {
   let n=100; try{n=Number(fs.readFileSync(d+"/issue-n","utf8"))}catch{}
   if(process.env.TEST_ISSUE_FAIL_AT===String(n+1)&&!fs.existsSync(d+"/issue-failed")) { fs.writeFileSync(d+"/issue-failed","1"); process.exit(1); }
   n++; fs.writeFileSync(d+"/issue-n",String(n));
+  fs.writeFileSync(d+"/issue-"+n,JSON.stringify({number:n,state:"OPEN",title:a[a.indexOf("--title")+1],
+    body:fs.readFileSync(a[a.indexOf("--body-file")+1],"utf8"),url:"https://github.test/acme/demo/issues/"+n}));
   process.stdout.write("https://github.test/acme/demo/issues/"+n+"\\n");
 }
 `;
@@ -112,6 +123,24 @@ test("a publication retry reuses issues recorded before a later operation failed
   assert.equal(calls.filter(a => a[0]==="issue" && a[1]==="create").length,3);
   const journal = JSON.parse(await readFile(join(f.root,"repository_delivery_progress.json"),"utf8"));
   assert.equal(journal.issues.length,2);
+});
+
+test("a publication retry replaces a closed or unlinked task and never duplicates an unreadable one", async () => {
+  const f = await fixture();
+  const request = { classification:"partial", findings:["still unresolved"] };
+  const initial = await runFixture(f, request);
+  const retry = { ...request, existingDelivery: initial };
+  await assert.rejects(runFixture(f, retry, { TEST_ISSUE_READ_FAIL: "101" }));
+  await assert.rejects(runFixture(f, retry, { TEST_ISSUE_LIST_FAIL: "1" }));
+  assert.equal(await readFile(join(f.state,"issue-n"),"utf8"), "101");
+  const closed = await runFixture(f, retry, { TEST_ISSUE_CLOSED: "101" });
+  assert.deepEqual(closed.issues.map(i => i.number), [102]);
+  const unlinked = await runFixture(f, request, { TEST_ISSUE_UNLINKED: "102" });
+  assert.deepEqual(unlinked.issues.map(i => i.number), [103]);
+  const again = await runFixture(f, request);
+  assert.deepEqual(again.issues, unlinked.issues);
+  const journal = JSON.parse(await readFile(join(f.root,"repository_delivery_progress.json"),"utf8"));
+  assert.deepEqual(journal.issues, again.issues);
 });
 
 test("generic tasks reuse only issues linked to this PR", async () => {

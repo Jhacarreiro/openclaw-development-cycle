@@ -251,7 +251,8 @@ const issues = [];
 const progressPath = join(dirname(requestPath), "repository_delivery_progress.json");
 let previousProgress = null;
 try { previousProgress = JSON.parse(await readFile(progressPath, "utf8")); } catch {}
-const knownIssues = [
+const knownIssues = [];
+const savedIssues = [
   ...(req.existingDelivery?.issues || []),
   ...(previousProgress?.runId === req.runId && previousProgress?.project === req.project
     && previousProgress?.repository === repository && previousProgress?.branch === prBranch
@@ -268,14 +269,22 @@ async function recordProgress() {
 }
 if (req.classification === "partial") {
   if (beforePush?.number !== pullRequest.number) holdPartial(pullRequest);
-  let existing = [];
-  try {
-    // Generic validation tasks often have the same title on unrelated PRs.
-    existing = JSON.parse(run("gh", ["issue", "list", "--state", "open", "--limit", "100", "--json", "number,title,url,body"]))
-      .filter(item => String(item.body || "").split(/\r?\n/)[1] === `Related PR: ${pullRequest.url}`)
-      .map(({ number, title, url }) => ({ number, title, url }));
-  } catch {}
-  existing.push(...knownIssues);
+  // A journal entry proves that an issue was created. Its current state
+  // and PR link must still be checked, even outside the list window.
+  const linked = item => String(item.body || "").split(/\r?\n/)[1] === `Related PR: ${pullRequest.url}`;
+  const summary = ({ number, title, url }) => ({ number, title, url });
+  const existing = JSON.parse(run("gh", ["issue", "list", "--state", "open", "--limit", "100", "--json", "number,title,url,body"]))
+    .filter(linked).map(summary);
+  for (const number of new Set(savedIssues.map(item => item.number))) {
+    if (!Number.isSafeInteger(number) || number < 1) continue;
+    const listed = existing.find(item => item.number === number);
+    if (listed) { knownIssues.push(listed); continue; }
+    const current = JSON.parse(run("gh", ["issue", "view", String(number), "--json", "number,title,url,body,state"]));
+    if (current.number !== number || !["OPEN","CLOSED"].includes(current.state)) throw new Error("delivery_issue_lookup_incomplete");
+    if (current.state !== "OPEN" || !linked(current)) continue;
+    knownIssues.push(summary(current));
+    existing.push(summary(current));
+  }
   for (const finding of req.findings || []) {
     const clean = safe(finding).replace(/^\[(?:critical|high|medium|low)\]\s*/i, "");
     if (!clean) continue;

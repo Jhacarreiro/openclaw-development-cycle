@@ -159,3 +159,48 @@ for (const reviewStopped of [true,false]) test(`A partial delivery (${reviewStop
   assert.match(followUpPlan, /Acceptance criteria:/);
   assert.doesNotMatch(followUpPlan, /already implemented on this branch/);
 });
+
+test("continuation binds the delivered commit and PR identity before scheduling any work", async t => {
+  const { createFollowUp } = await import("../dist/cycle/follow-up.js");
+  const root = join(tmpdir(), `verified-delivery-${process.pid}-${Date.now()}`);
+  await mkdir(root);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await git(root, "init", "-b", "work");
+  await git(root, "-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-m", "delivery");
+  const commit = await git(root, "rev-parse", "HEAD");
+  const pullRequest = { number: 7, url: "https://example.invalid/pull/7" };
+  const delivery = { ok: true, pullRequest, commit, branch: "work", baseBranch: "release", issues: [{ number: 11 }] };
+  const original = { ...pullRequest, state: "OPEN", headRefOid: commit, headRefName: "work", baseRefName: "release", isCrossRepository: false };
+  let live = original;
+  let lookups = 0;
+  const { prepareFollowUp } = createFollowUp({
+    repositoryDeliveryConfig: { followUpMaxGenerations: 2 },
+    cycleDir: () => root,
+    loadJson: async () => ({ phase: "closed_partial", projectRoot: root, repositoryDelivery: delivery }),
+    execGit: async (args, cwd) => ({ ok: true, stdout: await git(cwd, ...args) }),
+    pinTrustedProjectRoot: async realPath => ({ realPath, handle: { async close() {} } }),
+    readRepositoryFollowUps: async () => {
+      lookups++;
+      return { ok: true, pullRequest: live, issues: [{ number: 11, title: "Finish guide", state: "OPEN" }] };
+    },
+  });
+  const attempt = () => prepareFollowUp("demo", "first", root);
+  const accepted = await attempt();
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.followUp.baseBranch, "release");
+  assert.equal(accepted.followUp.commit, commit);
+  for (const change of [{ number: 8 }, { headRefName: "other" }, { baseRefName: "main" },
+    { url: "https://example.invalid/elsewhere/pull/7" }, { isCrossRepository: true }]) {
+    live = { ...original, ...change };
+    assert.equal((await attempt()).error, "followup_pull_request_mismatch");
+  }
+  live = { ...original, headRefOid: "c".repeat(40) };
+  assert.equal((await attempt()).error, "followup_pull_request_moved");
+  // Even when the local checkout and live PR move together, the last published
+  // commit is the sole authority for the next implementation.
+  await git(root, "-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-m", "moved");
+  live = { ...original, headRefOid: await git(root, "rev-parse", "HEAD") };
+  const before = lookups;
+  assert.equal((await attempt()).error, "followup_delivered_checkout_moved");
+  assert.equal(lookups, before);
+});

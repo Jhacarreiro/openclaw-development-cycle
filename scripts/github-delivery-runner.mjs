@@ -70,6 +70,7 @@ if (req.operation === "status") {
     operation: "status",
     repository,
     branch: existing.branch || null,
+    baseBranch: existing.baseBranch || existing.pullRequest?.baseRefName || null,
     commit: existing.commit || null,
     pullRequest,
     issues: existing.issues || [],

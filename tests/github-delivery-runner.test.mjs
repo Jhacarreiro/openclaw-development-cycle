@@ -308,6 +308,7 @@ test("status operation is read-only and reports pending PR", async () => {
   await writeFile(join(f.state, "pr"), "1");
   const existingDelivery = {
     branch: "feat/test",
+    baseBranch: "main",
     commit: "abc123def456",
     pullRequest: { number: 42, url: "https://github.test/acme/demo/pull/42", state: "OPEN" },
     issues: [],
@@ -316,6 +317,7 @@ test("status operation is read-only and reports pending PR", async () => {
   const out = await runFixture(f, { operation:"status", classification:"success", autoMerge:true, existingDelivery });
   assert.equal(out.ok, true);
   assert.equal(out.operation, "status");
+  assert.equal(out.baseBranch, existingDelivery.baseBranch);
   assert.equal(out.merged, false);
   assert.equal(out.mergeQueued, true);
   const git = await readFile(join(f.state, "git.log"), "utf8").catch(() => "");
@@ -330,6 +332,7 @@ test("status operation reports completed merge", async () => {
   await writeFile(join(f.state, "pr"), "1");
   const existingDelivery = {
     branch: "feat/test",
+    baseBranch: "main",
     commit: "abc123def456",
     pullRequest: { number: 42, url: "https://github.test/acme/demo/pull/42", state: "OPEN" },
     issues: [],

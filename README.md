@@ -145,6 +145,13 @@ stop
 
 `go` produces a successful terminal delivery. `revise` is also terminal for the current plan: the implementation is materialized as a partial delivery and unresolved findings become follow-up work (for example repository issues or a new development plan). It does not automatically launch another correction attempt. `stop` materializes a stopped/partial outcome when repository delivery policy permits it.
 
+With the bundled GitHub publisher, partial deliveries open as drafts.
+A continuation checks the delivery commit, branch and pull request against
+GitHub before starting. The publisher checks the target again before and
+after pushing, then marks a successful continuation ready for review.
+Automatic merge still depends on repository policy. A partial delivery
+cancels any queued automatic merge before updating the branch.
+
 ## Actions
 
 | Action | Purpose |

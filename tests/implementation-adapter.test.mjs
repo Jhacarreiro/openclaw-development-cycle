@@ -86,7 +86,7 @@ test("Octopus adapter translates the generic request into orchestrate.sh", () =>
   assert.equal(spec.env.OCTOPUS_HUMAN_INTERVENTION_PATH, "/tmp/run/intervention.json");
   assert.equal(spec.env.DEVELOPMENT_CYCLE_INTERVENTION_PATH, "/tmp/run/intervention.json");
   assert.equal(spec.env.OCTOPUS_PRESERVE_CALLER_PROCESS_GROUP, "true");
-  assert.match(spec.env.PATH, /development-cycle\/bin:/);
+  assert.equal(spec.env.PATH.split(":")[0], fileURLToPath(new URL("../bin", import.meta.url)));
   assert.equal(Object.hasOwn(spec.env, "CODEX_HOME"), false);
   assert.equal(Object.keys(spec.env).some((key) => /TOKEN|SECRET|PASSWORD/.test(key)), false);
   assert.equal(spec.env.LOOP_UNTIL_APPROVED, "true");

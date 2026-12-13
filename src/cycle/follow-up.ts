@@ -149,7 +149,9 @@ export function createFollowUp(deps: FollowUpDeps) {
     if (!state?.ok) return { ok: false as const, error: "followup_issue_lookup_failed", detail: state?.error || null };
     const pullRequest = state.pullRequest || {};
     if (pullRequest.state !== "OPEN") return { ok: false as const, error: "followup_pull_request_not_open", pullRequest };
+    const deliveredBase = delivery.baseBranch || delivery.pullRequest.baseRefName;
     if (pullRequest.number !== pullRequestNumber || pullRequest.headRefName !== branch
+      || (deliveredBase && pullRequest.baseRefName !== deliveredBase)
       || pullRequest.isCrossRepository === true || (delivery.pullRequest.url && pullRequest.url !== delivery.pullRequest.url)) {
       return { ok: false as const, error: "followup_pull_request_mismatch", pullRequest };
     }

@@ -77,3 +77,25 @@ A continuation reaches successful delivery only through the normal fresh
 validation and review gates. The runner then marks the draft ready; configured
 successful-delivery merge policy applies. A partial PR never qualifies for
 automatic merge merely because preserving it succeeded.
+
+## Upgrading existing runs
+
+A command-adapter run from v0.2.1 can continue from its existing checkout.
+Keep the state directory, project documentation, delivery configuration and
+checkout together across the upgrade. Inspect the run with `status` before
+calling `reconcile`. A delivered draft needs open work items to continue.
+
+Octopus sessions created by the v0.2.1 tag predate attempt IDs. If recovery
+reports `octopus_attempt_id_missing`, inspect and preserve the original
+worktree separately. The cycle never guesses which checkout to publish.
+After checking the old work, explicitly start a new implementation in the
+same failed run if appropriate. It uses the original plan, produces an
+identified attempt and can use the normal draft and verification workflow.
+Sessions with an existing persisted attempt ID can recover directly.
+
+To test both upgrade paths, build the v0.2.1 tag and the pre-change main
+revision in separate directories. Set `DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN`
+and `DEVELOPMENT_CYCLE_TEST_PREVIOUS_PLUGIN` to the respective absolute
+`dist/index.js` paths. Run `npm run build` and
+`node --test tests/octopus-failure-delivery.test.mjs` in the upgraded checkout.
+The tests use disposable Git repositories and a local repository adapter.

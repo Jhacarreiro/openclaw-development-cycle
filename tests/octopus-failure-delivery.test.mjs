@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { access, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,7 +32,7 @@ function planText(projectRoot, wikiPath) {
   ].join("\n");
 }
 
-async function setup(t, label, pluginPath = "../dist/index.js") {
+async function setup(t, label, pluginPath = "../dist/index.js", adapter = "octopus") {
   const root = join(tmpdir(), `development-cycle-octopus-failure-${label}-${process.pid}-${Date.now()}`);
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -64,7 +64,14 @@ async function setup(t, label, pluginPath = "../dist/index.js") {
   ].join("\n"));
   await writeFile(deliveryCommand, `#!/bin/sh\ncp "$1" "${deliveryMarker}"\nprintf '%s\\n' '{"ok":true,"merged":false,"url":"https://example.invalid/pr/1"}'\n`, { mode: 0o755 });
 
+  const command = join(root, "implementation.sh");
+  if (adapter === "command") {
+    await git(checkout, "switch", "-c", "feat/upgrade");
+    await writeFile(command, '#!/bin/sh\necho "work from the stable release" > partial.txt\nexit 8\n', { mode: 0o755 });
+  }
   Object.assign(process.env, {
+    DEVELOPMENT_CYCLE_IMPLEMENTATION_COMMAND: command,
+    DEVELOPMENT_CYCLE_IMPLEMENTATION_ADAPTER: adapter,
     HOME: home,
     DEVELOPMENT_CYCLE_STATE_ROOT: join(root, "state"),
     DEVELOPMENT_CYCLE_PROJECT_DOCS_ROOT: join(root, "docs"),
@@ -84,7 +91,7 @@ async function setup(t, label, pluginPath = "../dist/index.js") {
   const params = { project, runId, projectRoot: checkout, projectWikiPath };
   detailsOf(await tool.execute(`request-${label}`, { action: "request_plan", ...params }, undefined, undefined));
   detailsOf(await tool.execute(`record-${label}`, { action: "record_plan", ...params, planText: planText(checkout, projectWikiPath) }, undefined, undefined));
-  const launched = detailsOf(await tool.execute(`launch-${label}`, { action: "start_implementation", ...params, implementationAdapter: "octopus" }, undefined, undefined));
+  const launched = detailsOf(await tool.execute(`launch-${label}`, { action: "start_implementation", ...params, implementationAdapter: adapter }, undefined, undefined));
   assert.equal(launched.ok, true, JSON.stringify(launched));
   return { root, home, checkout, project, runId, projectWikiPath, tool, params, launched, deliveryMarker };
 }
@@ -370,5 +377,95 @@ if (process.env.DEVELOPMENT_CYCLE_TEST_PREVIOUS_PLUGIN) {
     assert.equal(next.followUp.commit, partial.status.repositoryDelivery.commit);
     assert.equal(next.followUp.issues[0].number, 11);
     assert.equal((await invoke("start_followup", followup)).error, "followup_already_started");
+  });
+}
+
+if (process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN) {
+  async function upgrade(ctx) {
+    const { default: plugin } = await import(`../dist/index.js?stable=${Date.now()}`);
+    plugin.register({ pluginConfig: {}, registerTool(v) { ctx.tool = v; } });
+    return async (action, params = ctx.params) => detailsOf(await ctx.tool.execute(action, { action, ...params }));
+  }
+
+  test("v0.2.1 interrupted command delivery preserves its files, settings and original plan through continuation", async t => {
+    const ctx = await setup(t, "stable-command", process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN, "command");
+    await useDraftAdapter(ctx);
+    const session = JSON.parse(await readFile(ctx.launched.directImplementationStatus, "utf8"));
+    const exit = await new Promise((resolveExit, reject) => {
+      const child = spawn(session.runnerPath, [], { detached: true, stdio: "ignore", timeout: 10000 });
+      child.once("error", reject);
+      child.once("close", resolveExit);
+    });
+    assert.equal(exit, 8);
+    const path = join(ctx.launched.dir, "status.json");
+    const previous = await readFile(path, "utf8");
+    const original = JSON.parse(previous);
+    const plan = await readFile(original.plan, "utf8");
+    const invoke = await upgrade(ctx);
+    for (const params of [{ project: ctx.project }, ctx.params]) {
+      const loaded = await invoke("status", params);
+      assert.equal(loaded.runId, ctx.runId);
+      assert.deepEqual(loaded.status, original);
+      assert.equal(await readFile(path, "utf8"), previous);
+    }
+    const partial = await reconcile(ctx);
+    assert.equal(partial.status.phase, "closed_partial", partial.status.nextAction);
+    assert.equal(partial.status.projectRoot, ctx.checkout);
+    assert.equal(partial.status.projectWikiPath, ctx.projectWikiPath);
+    assert.equal(partial.status.implementationAdapter, "command");
+    assert.equal(partial.status.repositoryDelivery.branch, "feat/upgrade");
+    assert.equal(partial.status.repositoryDelivery.classification, "partial");
+    assert.equal(await git(ctx.checkout, "show", "HEAD:partial.txt"), "work from the stable release");
+    const request = JSON.parse(await readFile(ctx.deliveryMarker, "utf8"));
+    assert.equal(request.draft, true);
+    assert.equal(request.autoMerge, false);
+    const followup = await invoke("start_followup", { project: ctx.project, fromRunId: ctx.runId });
+    assert.equal(followup.ok, true, followup.error);
+    assert.equal(followup.implementationAdapter, "command");
+    assert.equal(followup.followUp.commit, partial.status.repositoryDelivery.commit);
+    assert.equal(followup.followUp.pullRequest.number, 7);
+    assert.equal(followup.followUp.issues[0].number, 11);
+    assert.equal(await readFile(followup.followUp.originalPlan, "utf8"), plan);
+    const continued = await invoke("status", { project: ctx.project, runId: followup.runId });
+    assert.equal(continued.status.projectWikiPath, ctx.projectWikiPath);
+    assert.equal(continued.status.projectRoot, ctx.checkout);
+    assert.equal((await invoke("status")).status.followUpRunId, followup.runId);
+  });
+
+  test("v0.2.1 Octopus sessions without attempt IDs never borrow a later worktree", async t => {
+    const ctx = await setup(t, "stable-octopus", process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN);
+    assert.equal(ctx.launched.implementationAttemptId, undefined);
+    await preservedAttempt(ctx, { attemptId: "unrelated" });
+    await forceNonZero(ctx.launched);
+    const invoke = await upgrade(ctx);
+    const held = await reconcile(ctx);
+    assert.equal(held.status.outputRecovery.error, "octopus_attempt_id_missing");
+    assert.equal(held.status.phase, "implementation_failed");
+    assert.equal(held.automaticRepositoryDelivery, null);
+    await assert.rejects(access(ctx.deliveryMarker));
+    // An explicitly authorized new attempt in the same run has a verifiable
+    // identity. The original plan and settings remain those of the old run.
+    await useDraftAdapter(ctx);
+    const originalPlan = await readFile(held.status.plan, "utf8");
+    ctx.launched = await invoke("start_implementation");
+    assert.equal(ctx.launched.ok, true, ctx.launched.error);
+    assert.ok(ctx.launched.implementationAttemptId);
+    await preservedAttempt(ctx, { reviewVerification: "incomplete" });
+    await forceNonZero(ctx.launched);
+    const partial = await reconcile(ctx);
+    assert.equal(partial.status.phase, "closed_partial");
+    assert.equal(partial.status.outputRecovery.attemptId, ctx.launched.implementationAttemptId);
+    assert.equal((await invoke("recheck_verification")).error, "followup_verification_incomplete");
+    const manifestPath = partial.status.implementationOutputHandoff.manifestPath;
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    const findings = join(ctx.home, ".claude-octopus", "results", "verified.json");
+    await writeFile(findings, JSON.stringify({ verification_status: "complete", findings: [] }));
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, reviewVerification: "complete", reviewFindings: findings }));
+    assert.equal((await invoke("recheck_verification")).ok, true);
+    const followup = await invoke("start_followup", { project: ctx.project, fromRunId: ctx.runId });
+    assert.equal(followup.ok, true, followup.error);
+    assert.equal(followup.followUp.pullRequest.number, 7);
+    assert.equal(followup.followUp.commit, partial.status.repositoryDelivery.commit);
+    assert.equal(await readFile(followup.followUp.originalPlan, "utf8"), originalPlan);
   });
 }

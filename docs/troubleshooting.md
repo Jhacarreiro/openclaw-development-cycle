@@ -96,6 +96,27 @@ development_cycle action=status project=<project> runId=<partial-run>
 3. Open the PR and inspect the outstanding issues. Keep the preserved checkout
    clean and at the commit recorded in `repositoryDelivery.commit`.
 
+When the draft is ready to continue, use the partial run as the source.
+Omit `runId` to let the cycle assign a new ID.
+
+```text
+development_cycle action=start_followup project=<project> fromRunId=<partial-run>
+```
+
+The new run starts at the preserved PR commit. Its work comes from the
+remaining issues and the original approved plan. A successful follow-up
+updates the same PR, which still needs its normal review and checks.
+
+## A follow-up cannot start
+
+| Result | What to check |
+| --- | --- |
+| `followup_already_started` | Inspect the linked run using its returned `followUpRunId`. |
+| `followup_no_open_issues` | Check the current issue states. A closed issue is no longer an open task. |
+| `followup_delivered_checkout_dirty` | Inspect local changes and preserve any new work before reconciling the branch. |
+| `followup_delivered_checkout_moved` or `followup_pull_request_moved` | Compare the local and remote heads with the recorded commit. Ask the owner to reconcile unexpected changes. |
+| `followup_generation_limit` | Review the remaining scope and decide whether to approve a new cycle. |
+
 ## Notifications are skipped
 
 A notification requires:

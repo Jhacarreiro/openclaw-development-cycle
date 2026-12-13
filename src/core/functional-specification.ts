@@ -149,5 +149,6 @@ export function verifyEvaluation(record: any, preparation: FactoryPreparation, d
   const verdict = score >= target ? "PASS" : score >= Number((target - 0.05).toPrecision(15)) ? "WARN" : "FAIL";
   if (Math.abs(score - s.composite) > 1e-12 || s.verdict !== verdict) throw new Error("factory_score_mismatch");
   const failedCriterionIds = criteria.filter(c => failed.has(c.id)).map(c => c.id);
-  return { verdict, score, target, failedCriterionIds, holdoutCount: preparation.holdoutIds.length, holdoutRate: rate, passed: verdict === "PASS" && rate === 1 };
+  return { verdict, score, target, holdoutCount: preparation.holdoutIds.length, holdoutRate: rate,
+    passed: verdict === "PASS" && rate === 1, ...(failedCriterionIds.length ? { failedCriterionIds } : {}) };
 }

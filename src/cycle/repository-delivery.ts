@@ -201,7 +201,7 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
         raw.push("Apply the requested final review changes within the approved scope and rerun acceptance.");
       } else if (status.factory.evaluation?.summary?.passed === false) {
         const ids = status.factory.evaluation.summary.failedCriterionIds;
-        if (ids.length) {
+        if (ids?.length) {
           for (const id of ids) raw.push(`Correct the behavior specified by ${id} in the approved specification and repeat independent evaluation.`);
         } else {
           raw.push("Review the implementation against the approved specification and visible scenarios. Run the independent evaluation again after correction.");

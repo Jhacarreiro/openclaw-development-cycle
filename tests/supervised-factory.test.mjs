@@ -163,6 +163,7 @@ test("functional approval starts one supervised implementation and withholds pri
   assert.equal((await ctx.invoke("finalize_delivery")).ok, false);
   const evaluation = success(await ctx.invoke("evaluate_factory"));
   assert.equal(evaluation.summary.passed, true);
+  assert.equal(Object.hasOwn(evaluation.summary, "failedCriterionIds"), false);
   assert.equal(evaluation.status.factory.evaluation.councilRequired, false);
   assert.equal(evaluation.status.factory.evaluation.automatic, true);
   assert.doesNotMatch(JSON.stringify(evaluation), /secret-canary/);
@@ -476,6 +477,17 @@ test("council receives the cumulative committed diff and its revise verdict cann
 });
 
 const auto = { autoRunFinalValidation: true, autoRunCouncilReview: true, autoFinalizeDelivery: true };
+
+test("unapproved evidence cannot name a correction task", async t => {
+  const ctx = await setup(t, {}, { fail: true, criterion: "[INVENTED]" }, { delivery: true });
+  success(await ctx.record());
+  await ctx.deliver();
+  const result = await ctx.reconcile(auto);
+  assert.equal(result.automaticFollowUp.ok, true);
+  const [draft] = (await text(join(ctx.octopusRoot, "operations.jsonl"))).trim().split("\n").map(JSON.parse);
+  assert.match(draft.findings.join(" "), /Review the implementation/);
+  assert.doesNotMatch(JSON.stringify(draft), /INVENTED|secret-canary/);
+});
 
 test("a failed holdout points the next attempt to an approved behavior without revealing the case", async t => {
   const ctx = await setup(t, {}, { fail: true }, { delivery: true });

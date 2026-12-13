@@ -428,3 +428,58 @@ test("delivery commits as the GitHub account when the host has no git identity, 
   const configuredCommit = (await readFile(join(configured.state, "git.log"), "utf8")).split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((a) => a.includes("commit"));
   assert.equal(configuredCommit[0], "commit");
 });
+
+test("an in-flight pre-upgrade follow-up reuses the original release base and rejects a retargeted PR", async () => {
+  const { createRepositoryDelivery } = await import("../dist/cycle/repository-delivery.js");
+  const { createFilesystemStore } = await import("../dist/storage/filesystem.js");
+  const f = await fixture("");
+  const store = createFilesystemStore(f.root);
+  const original = store.runDir("demo", "first");
+  const next = store.runDir("demo", "continued");
+  const follow = { fromRunId: "first", rootRunId: "first", generation: 1, branch: followUp.targetBranch,
+    commit: followUp.targetCommit, pullRequest: followUp.targetPullRequest, issues: [{ number: 11 }] };
+  // Older publishers kept the base only in the initial request, before start_followup.
+  const delivery = { ok: true, branch: follow.branch, commit: follow.commit, pullRequest: follow.pullRequest };
+  await store.saveJson(join(original, "repository_delivery_request.json"), {
+    project: "demo", runId: "first", operation: "publish", baseBranch: "release", classification: "partial",
+  });
+  await store.saveJson(join(next, "status.json"), {
+    project: "demo", runId: "continued", projectRoot: f.repo, phase: "final_validated", followUp: follow,
+  });
+  await writeFile(join(f.state, "pr"), "1");
+  const publish = async baseRefName => {
+    const live = JSON.stringify({ baseRefName });
+    const adapter = createRepositoryDelivery({
+      ...store, cycleDir: store.runDir, cycleStatus: async (_, patch) => patch,
+      effectiveImplementationRoot: s => s.projectRoot, repositoryDeliveryMissingRequiredOutput: () => false,
+      repositoryDeliveryConfig: { enabled: true, baseBranch: "main", command: "env", args: [
+        `PATH=${f.bin}:${process.env.PATH}`, `TEST_STATE_DIR=${f.state}`, "GH_TOKEN=test-token", "TEST_PR_DRAFT=1",
+        `TEST_BEFORE_PUSH=${live}`, `TEST_AFTER_PUSH=${live}`, process.execPath, runner,
+      ] },
+    });
+    return adapter.finalizeRepositoryDeliveryState(next, await store.loadJson(join(next, "status.json")), { repositoryBaseBranch: "main" });
+  };
+  // A stale original record cannot supply the base of another delivery.
+  await store.saveJson(join(original, "status.json"), { phase: "closed_partial",
+    repositoryDelivery: { ...delivery, pullRequest: { ...follow.pullRequest, number: 12 } } });
+  assert.equal((await publish("release")).delivery.error, "followup_original_base_unavailable");
+  await store.saveJson(join(original, "status.json"), { phase: "closed_partial", repositoryDelivery: delivery });
+  await writeFile(join(f.state, "body"), [
+    "Development-cycle run: first", "Classification: partial", "Source phase: implementation_failed", "",
+    "This PR is the materialized output of the supervised development cycle.", "Review the release notes.",
+  ].join("\n"));
+  const moved = await publish("main");
+  assert.equal(moved.ok, false);
+  assert.match(moved.delivery.stderr, /followup_pull_request_mismatch/);
+  assert.doesNotMatch(await readFile(join(f.state, "git.log"), "utf8"), /"push"/);
+  const result = await publish("release");
+  assert.equal(result.phase, "delivery_published", JSON.stringify(result.delivery));
+  assert.equal(result.delivery.baseBranch, "release");
+  assert.equal(result.delivery.pullRequest.number, 42);
+  assert.equal(result.delivery.pullRequest.isDraft, false);
+  const completed = await readFile(join(f.state, "body"), "utf8");
+  assert.match(completed, /Classification: success/);
+  assert.match(completed, /Review the release notes\./);
+  assert.match(completed, /Closes #11/);
+  assert.deepEqual((await store.loadJson(join(next, "status.json"))).followUp, follow);
+});

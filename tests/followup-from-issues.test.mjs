@@ -63,7 +63,7 @@ test("A partial delivery whose review did not converge starts a follow-up run on
     "const head = String(execFileSync('git', ['rev-parse', 'HEAD'])).trim();",
     "if (req.operation === 'issues') {",
     "  process.stdout.write(JSON.stringify({ ok: true, operation: 'issues',",
-    "    pullRequest: { number: 7, url: 'https://example.invalid/pull/7', state: 'OPEN', headRefOid: head },",
+    "    pullRequest: { number: 7, url: 'https://example.invalid/pull/7', state: 'OPEN', headRefName: String(execFileSync('git', ['branch', '--show-current'])).trim(), headRefOid: head, baseRefName: 'main', isCrossRepository: false },",
     "    issues: [",
     "      { number: 11, state: 'OPEN', url: 'https://example.invalid/issues/11', title: 'Follow-up: Publish never checks the hash-bound approval (src/workflow.ts:370)', body: 'Created from development-cycle run x.\\n\\nFinding:\\nPublish never checks the hash-bound approval (src/workflow.ts:370): Compare the approval hash before posting.\\n\\nAcceptance criteria:\\n- Resolve it.' },",
     "      { number: 12, state: 'CLOSED', url: 'https://example.invalid/issues/12', title: 'Follow-up: Database files are created without O_NOFOLLOW (src/db.ts:12)', body: '' },",
@@ -73,7 +73,7 @@ test("A partial delivery whose review did not converge starts a follow-up run on
     "  execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-qm', 'delivery']);",
     "  const commit = String(execFileSync('git', ['rev-parse', 'HEAD'])).trim();",
     "  const branch = String(execFileSync('git', ['branch', '--show-current'])).trim();",
-    "  process.stdout.write(JSON.stringify({ ok: true, branch, commit, merged: false,",
+    "  process.stdout.write(JSON.stringify({ ok: true, branch, baseBranch: req.baseBranch, commit, merged: false,",
     "    pullRequest: { number: 7, url: 'https://example.invalid/pull/7', state: 'OPEN' },",
     "    issues: [{ number: 11, url: 'https://example.invalid/issues/11', title: 'a' }, { number: 12, url: 'https://example.invalid/issues/12', title: 'b' }] }));",
     "}",
@@ -147,6 +147,7 @@ test("A partial delivery whose review did not converge starts a follow-up run on
     rootRunId: runId,
     generation: 1,
     branch: runBranch,
+    baseBranch: "main",
     commit: deliveredCommit,
     pullRequest: { number: 7, url: "https://example.invalid/pull/7" },
     issues: [{ number: 11, title: "Follow-up: Publish never checks the hash-bound approval (src/workflow.ts:370)", url: "https://example.invalid/issues/11" }],
@@ -174,9 +175,7 @@ test("continuation binds the delivered commit and PR identity before scheduling 
   const { prepareFollowUp } = createFollowUp({
     repositoryDeliveryConfig: { followUpMaxGenerations: 2 },
     cycleDir: () => root,
-    loadJson: async path => path.endsWith("repository_delivery_request.json")
-      ? { project: "demo", runId: "first", operation: "publish", classification: "partial", baseBranch: "release" }
-      : { phase: "closed_partial", projectRoot: root, repositoryDelivery: delivery },
+    loadJson: async () => ({ phase: "closed_partial", projectRoot: root, repositoryDelivery: delivery }),
     execGit: async (args, cwd) => ({ ok: true, stdout: await git(cwd, ...args) }),
     pinTrustedProjectRoot: async realPath => ({ realPath, handle: { async close() {} } }),
     readRepositoryFollowUps: async () => {
@@ -189,18 +188,11 @@ test("continuation binds the delivered commit and PR identity before scheduling 
   assert.equal(accepted.ok, true);
   assert.equal(accepted.followUp.baseBranch, "release");
   assert.equal(accepted.followUp.commit, commit);
-  for (const change of [{ number: 8 }, { headRefName: "other" }, { headRefName: null }, { baseRefName: "main" },
+  for (const change of [{ number: 8 }, { headRefName: "other" }, { baseRefName: "main" },
     { url: "https://example.invalid/elsewhere/pull/7" }, { isCrossRepository: true }]) {
     live = { ...original, ...change };
     assert.equal((await attempt()).error, "followup_pull_request_mismatch");
   }
-  live = { ...pullRequest, state: "OPEN", headRefOid: commit };
-  assert.equal((await attempt()).followUp.baseBranch, "release");
-  delete delivery.baseBranch;
-  live = { ...original, baseRefName: "main" };
-  assert.equal((await attempt()).error, "followup_pull_request_mismatch");
-  live = original;
-  assert.equal((await attempt()).followUp.baseBranch, "release");
   live = { ...original, headRefOid: "c".repeat(40) };
   assert.equal((await attempt()).error, "followup_pull_request_moved");
   // Even when the local checkout and live PR move together, the last published

@@ -147,6 +147,11 @@ after pushing, then marks a successful continuation ready for review.
 Automatic merge still depends on repository policy. A partial delivery
 cancels any queued automatic merge before updating the branch.
 
+Continuations use one delivery contract. Publication records the branch,
+base branch, commit and PR number and URL. The live PR lookup must return
+`headRefName`, `baseRefName`, `headRefOid`, `isCrossRepository`, `number`, `url`
+and `state`. Start a new run if the original delivery lacks this information.
+
 ## Actions
 
 | Action | Purpose |

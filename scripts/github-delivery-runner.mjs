@@ -89,6 +89,10 @@ if (req.operation === "issues") {
     issues.push(JSON.parse(run("gh", ["issue", "view", String(number), "--json", "number,title,body,state,url"])));
   }
   const pullRequest = req.pullRequest ? JSON.parse(run("gh", ["pr", "view", String(req.pullRequest), "--json", "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository"])) : null;
+  if (req.pullRequest && (pullRequest?.number !== req.pullRequest || !pullRequest.url || !pullRequest.headRefOid ||
+      !pullRequest.headRefName || !pullRequest.baseRefName || typeof pullRequest.isCrossRepository !== "boolean")) {
+    throw new Error("delivery_pull_request_identity_incomplete");
+  }
   process.stdout.write(JSON.stringify({ ok: true, operation: "issues", issues, pullRequest }));
   process.exit(0);
 }

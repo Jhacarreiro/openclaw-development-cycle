@@ -156,9 +156,12 @@ export function createFollowUp(deps: FollowUpDeps) {
       deliveredBase = await originalDeliveryBase(deps, project, source.followUp?.rootRunId || sourceRunId, delivery);
       if (!deliveredBase) return { ok: false as const, error: "followup_original_base_unavailable" };
     }
-    if (pullRequest.number !== pullRequestNumber || pullRequest.headRefName !== branch
-      || (deliveredBase && pullRequest.baseRefName !== deliveredBase)
-      || pullRequest.isCrossRepository === true || (delivery.pullRequest.url && pullRequest.url !== delivery.pullRequest.url)) {
+    // Older custom adapters return only number, URL, state and head OID.
+    // The GitHub adapter requires all three additional fields at its boundary.
+    if (pullRequest.number !== pullRequestNumber || (delivery.pullRequest.url && pullRequest.url !== delivery.pullRequest.url)
+      || (pullRequest.headRefName !== undefined && pullRequest.headRefName !== branch)
+      || (deliveredBase && pullRequest.baseRefName !== undefined && pullRequest.baseRefName !== deliveredBase)
+      || (pullRequest.isCrossRepository !== undefined && pullRequest.isCrossRepository !== false)) {
       return { ok: false as const, error: "followup_pull_request_mismatch", pullRequest };
     }
     if (String(pullRequest.headRefOid || "") !== head.stdout.trim()) {
@@ -190,7 +193,7 @@ export function createFollowUp(deps: FollowUpDeps) {
         rootRunId: String(source?.followUp?.rootRunId || sourceRunId),
         generation,
         branch,
-        ...(pullRequest.baseRefName ? { baseBranch: String(pullRequest.baseRefName) } : {}),
+        ...(deliveredBase ? { baseBranch: String(deliveredBase) } : {}),
         commit: head.stdout.trim(),
         pullRequest: { number: pullRequestNumber, url: String(pullRequest.url || "") },
         ...(verificationTasks.length ? { verificationTasks } : {}),

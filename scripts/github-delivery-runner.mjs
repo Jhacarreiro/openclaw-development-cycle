@@ -215,6 +215,7 @@ holdPartial(beforePush);
 await pushWithGitHubToken(targetBranch ? `HEAD:refs/heads/${targetBranch}` : branch);
 
 const repository = run("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
+const deliveryNotice = "This PR is the materialized output of the supervised development cycle.";
 const draftNotice = "This draft preserves partial work. The approved scope, validation and review remain to be checked through the residual issues. Continue from this branch; do not treat preservation as validation.";
 let pullRequest = findPullRequest();
 checkFollowUp(pullRequest, true);
@@ -227,9 +228,7 @@ if (!pullRequest || pullRequest.state === "CLOSED") {
       `Classification: ${req.classification}`,
       `Source phase: ${req.sourcePhase}`,
       "",
-      req.classification === "partial"
-        ? draftNotice
-        : "This PR is the materialized output of the supervised development cycle.",
+      req.classification === "partial" ? draftNotice : deliveryNotice,
     ].join("\n"));
     const url = run("gh", [
       "pr", "create",
@@ -351,7 +350,7 @@ if (targetBranch && req.classification === "success") {
   // description or append review notes. Preserve those edits across retries.
   const lines = String(current.body || "").split(/\r?\n/);
   if (lines[0].startsWith("Development-cycle run: ") && lines[1] === "Classification: partial"
-    && lines[2]?.startsWith("Source phase: ") && lines[3] === "" && lines[4] === draftNotice) {
+    && lines[2]?.startsWith("Source phase: ") && lines[3] === "" && [draftNotice, deliveryNotice].includes(lines[4])) {
     lines.splice(0, 5, `Development-cycle run: ${req.runId}`, "Classification: success",
       `Source phase: ${req.sourcePhase}`, "", `Continues partial delivery from ${lines[0].slice("Development-cycle run: ".length)}.`);
   }

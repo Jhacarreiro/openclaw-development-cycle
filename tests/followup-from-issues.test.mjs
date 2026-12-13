@@ -174,7 +174,9 @@ test("continuation binds the delivered commit and PR identity before scheduling 
   const { prepareFollowUp } = createFollowUp({
     repositoryDeliveryConfig: { followUpMaxGenerations: 2 },
     cycleDir: () => root,
-    loadJson: async () => ({ phase: "closed_partial", projectRoot: root, repositoryDelivery: delivery }),
+    loadJson: async path => path.endsWith("repository_delivery_request.json")
+      ? { project: "demo", runId: "first", operation: "publish", classification: "partial", baseBranch: "release" }
+      : { phase: "closed_partial", projectRoot: root, repositoryDelivery: delivery },
     execGit: async (args, cwd) => ({ ok: true, stdout: await git(cwd, ...args) }),
     pinTrustedProjectRoot: async realPath => ({ realPath, handle: { async close() {} } }),
     readRepositoryFollowUps: async () => {
@@ -192,6 +194,11 @@ test("continuation binds the delivered commit and PR identity before scheduling 
     live = { ...original, ...change };
     assert.equal((await attempt()).error, "followup_pull_request_mismatch");
   }
+  delete delivery.baseBranch;
+  live = { ...original, baseRefName: "main" };
+  assert.equal((await attempt()).error, "followup_pull_request_mismatch");
+  live = original;
+  assert.equal((await attempt()).followUp.baseBranch, "release");
   live = { ...original, headRefOid: "c".repeat(40) };
   assert.equal((await attempt()).error, "followup_pull_request_moved");
   // Even when the local checkout and live PR move together, the last published

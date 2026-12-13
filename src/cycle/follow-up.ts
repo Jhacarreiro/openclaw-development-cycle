@@ -4,7 +4,7 @@ import { readTextIfExists } from "./files.js";
 import type { createCycleStore } from "./cycle-store.js";
 import type { createPinnedFs } from "./pinned-fs.js";
 import type { createOctopusOutput } from "./octopus-output.js";
-import type { createRepositoryDelivery } from "./repository-delivery.js";
+import { originalDeliveryBase, type createRepositoryDelivery } from "./repository-delivery.js";
 import type { DevelopmentCycleConfig } from "../config.js";
 
 export interface FollowUpDeps {
@@ -118,7 +118,11 @@ export function createFollowUp(deps: FollowUpDeps) {
     if (!state?.ok) return { ok: false as const, error: "followup_issue_lookup_failed", detail: state?.error || null };
     const pullRequest = state.pullRequest || {};
     if (pullRequest.state !== "OPEN") return { ok: false as const, error: "followup_pull_request_not_open", pullRequest };
-    const deliveredBase = delivery.baseBranch || delivery.pullRequest.baseRefName;
+    let deliveredBase = delivery.baseBranch || delivery.pullRequest.baseRefName;
+    if (!deliveredBase && pullRequest.baseRefName) {
+      deliveredBase = await originalDeliveryBase(deps, project, source.followUp?.rootRunId || sourceRunId, delivery);
+      if (!deliveredBase) return { ok: false as const, error: "followup_original_base_unavailable" };
+    }
     if (pullRequest.number !== pullRequestNumber || pullRequest.headRefName !== branch
       || (deliveredBase && pullRequest.baseRefName !== deliveredBase)
       || pullRequest.isCrossRepository === true || (delivery.pullRequest.url && pullRequest.url !== delivery.pullRequest.url)) {

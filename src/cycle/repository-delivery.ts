@@ -13,6 +13,7 @@ import type { DevelopmentCycleConfig } from "../config.js";
 
 export interface RepositoryDeliveryDeps {
   repositoryDeliveryConfig: DevelopmentCycleConfig["repositoryDelivery"];
+  cycleDir: ReturnType<typeof createCycleStore>["cycleDir"];
   loadJson: ReturnType<typeof createCycleStore>["loadJson"];
   saveJson: ReturnType<typeof createCycleStore>["saveJson"];
   cycleStatus: ReturnType<typeof createCycleStore>["cycleStatus"];
@@ -22,6 +23,26 @@ export interface RepositoryDeliveryDeps {
   effectiveImplementationRoot: ReturnType<typeof createOctopusOutput>["effectiveImplementationRoot"];
   repositoryDeliveryMissingRequiredOutput: ReturnType<typeof createOctopusOutput>["repositoryDeliveryMissingRequiredOutput"];
   resolveOctopusAttemptOutput: ReturnType<typeof createOctopusOutput>["resolveOctopusAttemptOutput"];
+}
+
+// Pre-upgrade follow-ups saved the PR and commit but only the first
+// publication request recorded the base. Later generations could already
+// have used a different default, so recover it from the root of the chain.
+export async function originalDeliveryBase(
+  deps: Pick<RepositoryDeliveryDeps, "cycleDir" | "loadJson">, project: string, rootRunId: string, target: any,
+) {
+  if (!rootRunId || !target?.pullRequest?.number || !target.pullRequest.url) return null;
+  const dir = deps.cycleDir(project, rootRunId);
+  const root = await deps.loadJson<any>(join(dir, "status.json"));
+  const delivery = root.repositoryDelivery;
+  if (!delivery?.ok || delivery.branch !== target.branch || delivery.pullRequest?.number !== target.pullRequest.number
+      || delivery.pullRequest.url !== target.pullRequest.url) return null;
+  const recorded = delivery.baseBranch || delivery.pullRequest.baseRefName;
+  if (recorded) return String(recorded);
+  const request = await deps.loadJson(join(dir, "repository_delivery_request.json"));
+  if (request.project !== project || request.runId !== rootRunId || request.operation !== "publish"
+      || request.classification !== "partial" || typeof request.baseBranch !== "string") return null;
+  return request.baseBranch.trim() || null;
 }
 
 export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
@@ -148,6 +169,11 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     }
     const resultPath = join(dir, "repository_delivery.json");
     const target = status?.followUp;
+    let targetBase = target?.baseBranch;
+    if (target?.branch && !targetBase && operation === "publish" && classification !== "invalid" && repositoryDeliveryConfig.enabled) {
+      targetBase = await originalDeliveryBase(deps, project, target.rootRunId || target.fromRunId, target);
+      if (!targetBase) return { ok: false, classification, error: "followup_original_base_unavailable" };
+    }
     const request = {
       schemaVersion: 1,
       operation,
@@ -162,7 +188,7 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       draft: classification === "partial",
       preservedBaseline: status?.implementationAdapter === "command" ? status.commandBaseline || null
         : status?.implementationOutputHandoff?.sourceCommit || null,
-      baseBranch: String(target?.baseBranch || params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch || "main"),
+      baseBranch: String(targetBase || params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch || "main"),
       // A decision the implementation left for a person keeps the PR open for them to merge after answering.
       autoMerge: operation !== "status" && classification === "success" && repositoryDeliveryConfig.autoMergeSuccessful && status?.pendingDecision?.status !== "pending",
       pendingDecisions: status?.pendingDecision?.status === "pending"

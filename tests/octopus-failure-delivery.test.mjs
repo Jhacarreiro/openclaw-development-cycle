@@ -259,7 +259,7 @@ test("application rate-limit review prose cannot cancel progress; incomplete rev
 
 // A local repository adapter commits the draft and reports the same PR on
 // publication, verification refresh and issue lookup.
-async function useDraftAdapter(ctx, issueState = "OPEN", existingBranch = "", base = "main") {
+async function useDraftAdapter(ctx, issueState = "OPEN", existingBranch = "", base = "main", legacy = false) {
   await writeFile(join(ctx.root, "delivery-runner.sh"), `#!/usr/bin/env node
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
@@ -272,7 +272,8 @@ if (req.operation !== "issues" && git("status", "--porcelain")) {
 }
 const commit = git("rev-parse", "HEAD");
 const branch = ${JSON.stringify(existingBranch)} || git("branch", "--show-current");
-const pullRequest = { number:7, url:"https://example.invalid/pull/7", state:"OPEN", headRefOid:commit, headRefName:branch, baseRefName:${JSON.stringify(base)} };
+const refs = ${legacy} ? {} : { headRefName:branch, baseRefName:${JSON.stringify(base)} };
+const pullRequest = { number:7, url:"https://example.invalid/pull/7", state:"OPEN", headRefOid:commit, ...refs };
 const issues = [{number:11,title:"Finish review",body:"Review remaining work",url:"https://example.invalid/issues/11",state:${JSON.stringify(issueState)}}];
 process.stdout.write(JSON.stringify({ok:true, commit, branch, pullRequest, issues}));
 `);
@@ -347,11 +348,15 @@ test("recheck requires a complete verifier document bound to the preserved attem
   await writeFile(join(ctx.launched.dir, "status.json"), JSON.stringify(legacy));
   await useDraftAdapter(ctx, "OPEN", "", "changed-base");
   assert.equal((await invoke()).error, "verification_recheck_pull_request_changed");
-  await useDraftAdapter(ctx);
+  // A legacy adapter returns the recorded PR number, URL and head OID.
+  await useDraftAdapter(ctx, "OPEN", "", "main", true);
   const restored = await invoke();
   assert.equal(restored.ok,true,JSON.stringify(restored));
   assert.equal(restored.status.phase,"closed_partial");
   assert.equal(restored.status.outputRecovery.reviewVerification,"complete");
+  const refreshed = JSON.parse(await readFile(join(ctx.launched.dir, "verification_recheck.json"), "utf8"));
+  assert.equal(refreshed.pullRequest.headRefName, undefined);
+  assert.equal(refreshed.pullRequest.headRefOid, partial.status.repositoryDelivery.commit);
   assert.equal(restored.status.validationEvidence,null);
   await rm(findings); // only the frozen recheck can supply these tasks now
   await useDraftAdapter(ctx, "CLOSED");

@@ -26,6 +26,17 @@ export interface RepositoryDeliveryDeps {
   inventoryPreservedOctopusOutput: ReturnType<typeof createOctopusOutput>["inventoryPreservedOctopusOutput"];
 }
 
+// Both rechecking a held draft and starting its continuation must use the
+// same adapter contract. The GitHub adapter requires all three branch fields.
+// Earlier custom adapters can supply just the PR number, URL, state and head.
+export function matchesDeliveryTarget(delivery: any, live: any, base: string | null) {
+  return live?.number === Number(delivery.pullRequest.number)
+    && (!delivery.pullRequest.url || live.url === delivery.pullRequest.url)
+    && (live.headRefName === undefined || live.headRefName === delivery.branch)
+    && (live.baseRefName === undefined || live.baseRefName === base)
+    && (live.isCrossRepository === undefined || live.isCrossRepository === false);
+}
+
 // Pre-upgrade follow-ups saved the PR and commit but only the first
 // publication request recorded the base. Later generations could already
 // have used a different default, so recover it from the root of the chain.
@@ -94,9 +105,8 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     const live = await readRepositoryFollowUps(dir, status.outputPath, [], delivery.pullRequest.number);
     const pr = live?.pullRequest;
     const deliveredBase = await preservedDeliveryBase(status);
-    if (!deliveredBase || !live?.ok || pr?.state !== "OPEN" || pr.number !== delivery.pullRequest.number ||
-        pr.url !== delivery.pullRequest.url || pr.headRefName !== delivery.branch ||
-        pr.baseRefName !== deliveredBase || pr.isCrossRepository === true || pr.headRefOid !== current.head) {
+    if (!deliveredBase || !live?.ok || pr?.state !== "OPEN" || !delivery.pullRequest.url ||
+        !matchesDeliveryTarget(delivery, pr, deliveredBase) || pr.headRefOid !== current.head) {
       return { ok: false, error: "verification_recheck_pull_request_changed" };
     }
     // Draft issues were necessarily generic while the verifier was pending.

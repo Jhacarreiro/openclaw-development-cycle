@@ -281,11 +281,15 @@ process.stdout.write(JSON.stringify({ok:true, commit, branch, pullRequest, issue
 test("an interrupted command session requests a real continuation issue without publishing runner output", async t => {
   const ctx = await setup(t, "command-task", process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN, "command");
   await useDraftAdapter(ctx);
+  const baseline = await git(ctx.checkout, "rev-parse", "HEAD");
+  await git(ctx.checkout, "commit", "--allow-empty", "-m", "in-progress command work");
   await writeFile(join(ctx.checkout, "partial.txt"), "preserve this work\n");
   await forceNonZero(ctx.launched);
   const partial = await reconcile(ctx);
   assert.equal(partial.status.phase, "closed_partial");
   const request = JSON.parse(await readFile(ctx.deliveryMarker, "utf8"));
+  assert.equal(request.preservedBaseline, baseline);
+  assert.notEqual(request.preservedBaseline, await git(ctx.checkout, "rev-parse", "HEAD"));
   assert.deepEqual(request.findings, ["Finish the remaining approved work on the preserved branch and rerun its validation checks."]);
   assert.equal(request.draft, true);
   assert.equal(request.autoMerge, false);

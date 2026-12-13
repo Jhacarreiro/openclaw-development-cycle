@@ -132,6 +132,32 @@ test("a clean merged branch cannot publish a file added and removed between reco
   assert.equal(await readFile(join(f.state, "gh.log"), "utf8").catch(() => ""), "");
 });
 
+test("an initial command delivery scans unpushed history even for a run predating baseline capture", async () => {
+  const f = await fixture("");
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],
+    { cwd: f.repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-b", "feat/command");
+  git("commit", "--allow-empty", "-m", "approved base");
+  const baseline = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", baseline);
+  await writeFile(join(f.repo, ".env"), "EXAMPLE=fixture\n");
+  git("add", ".env");
+  git("commit", "-m", "temporary file");
+  git("rm", ".env");
+  await writeFile(join(f.repo, "guide.md"), "work in progress\n");
+  git("add", "guide.md");
+  git("commit", "-m", "preserve the guide");
+  assert.equal(git("diff", "--name-only", baseline), "guide.md");
+  assert.equal(git("status", "--porcelain"), "");
+  await writeFile(join(f.bin, "git"), '#!/bin/sh\nPATH="$FIXTURE_PATH" exec git "$@"\n');
+  for (const [index, preservedBaseline] of [baseline, null, null].entries()) {
+    if (index === 2) git("update-ref", "-d", "refs/remotes/origin/main");
+    await assert.rejects(runFixture(f, { classification: "partial", preservedBaseline, findings: [] },
+      { FIXTURE_PATH: process.env.PATH, GH_TOKEN: "" }), /refusing_sensitive_paths:\.env/);
+  }
+  assert.equal(await readFile(join(f.state, "gh.log"), "utf8").catch(() => ""), "");
+});
+
 const followUp = {
   targetBranch:"feat/test", targetCommit:"a".repeat(40),
   targetPullRequest:{ number:42, url:"https://github.test/acme/demo/pull/42" },

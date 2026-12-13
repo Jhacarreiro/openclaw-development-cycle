@@ -159,9 +159,13 @@ const baseline = req.preservedBaseline || (targetBranch && req.targetCommit);
 if (baseline) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseline)) throw new Error("invalid_preserved_baseline");
   run("git", ["merge-base", "--is-ancestor", baseline, commit]);
-  checkPaths(runRaw("git", ["log", "--root", "-m", "--full-history", "--no-renames",
-    "--format=", "--name-only", "-z", `${baseline}..${commit}`]).split("\0").filter(Boolean));
 }
+// Releases before command baseline capture and unborn branches have no
+// snapshot. Include all commits not already tracked on the delivery remote.
+// With no origin refs this checks the full history, including root commits.
+const history = baseline ? [`${baseline}..${commit}`] : [commit, "--not", "--remotes=origin"];
+checkPaths(runRaw("git", ["log", "--root", "-m", "--full-history", "--no-renames",
+  "--format=", "--name-only", "-z", ...history, "--"]).split("\0").filter(Boolean));
 const findPullRequest = () => {
   try {
     const ref = targetBranch ? String(target.number) : prBranch;

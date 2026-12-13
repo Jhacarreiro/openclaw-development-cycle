@@ -252,7 +252,9 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       acceptedSourcePhase: classificationPhase,
       classification,
       draft: classification === "partial",
-      preservedBaseline: status?.outputRecovery?.ok ? status.outputRecovery.baseline : null,
+      preservedBaseline: status?.outputRecovery?.ok ? status.outputRecovery.baseline
+        : status?.implementationAdapter === "command" ? status.commandBaseline || null
+        : status?.implementationOutputHandoff?.sourceCommit || null,
       baseBranch: String(target?.baseBranch || params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch || "main"),
       // A decision the implementation left for a person keeps the PR open for them to merge after answering.
       autoMerge: operation !== "status" && classification === "success" && repositoryDeliveryConfig.autoMergeSuccessful && status?.pendingDecision?.status !== "pending",

@@ -112,7 +112,7 @@ const {
   dcNotifyMain, resolveTrustedProjectWikiPath, pinTrustedProjectRoot, readAllowedTextFile,
   pinContainedWikiDir, persistApprovedPlan, createImplementationRunnerSession,
   createImplementationObserverSession, updateImplementationObserverSession, finalizeObserverSessions,
-  writePlanningPack, repositoryDeliveryMissingRequiredOutput, octopusAttemptPristine,
+  writePlanningPack, repositoryDeliveryMissingRequiredOutput, octopusAttemptPristine, execGit,
   recoverPreservedAttemptStatus, recheckVerification, resumeReviewInfrastructureFinalization, requiredValidationError, finalizeRepositoryDeliveryState,
   reconcileRepositoryDeliveryState, autoCommitCanonicalPlan, refreshLaunchedImplementationStatus,
   cycleRuntimeSummary, writeFinalValidationPack, runExternalFinalValidation, maybeRunCouncilEndgate,
@@ -620,9 +620,16 @@ Create or validate the implementation plan only. Do not implement. The plan must
       await pinnedProjectRoot?.handle.close().catch(() => null);
       return { ok: false, error: "missing_implementation_plan", project, runId, dir, expected: join(dir, "implementation_plan.md") };
     }
+    const adapter = String(params.implementationAdapter || status.implementationAdapter || implementationConfig.adapter);
+    // Keep the first command baseline across interventions, retries and
+    // corrections. An upgraded run has no trusted pre-launch snapshot.
+    const captureBaseline = adapter === "command" && status.commandBaseline === undefined;
+    const first = !status.implementationAttemptId && !status.implementationSessionId && !status.startedAt;
+    const head = captureBaseline && first && pinnedProjectRoot
+      ? await execGit(["rev-parse", "--verify", "HEAD"], pinnedProjectRoot.procPath) : null;
     await pinnedProjectWiki?.handle.close().catch(() => null);
     await pinnedProjectRoot?.handle.close().catch(() => null);
-    const adapter = String(params.implementationAdapter || status.implementationAdapter || implementationConfig.adapter);
+    if (captureBaseline) await cycleStatus(dir, { commandBaseline: head?.ok ? head.stdout.trim() : null });
     const command = String(params.implementationCommand || (adapter === "octopus" ? "tangle" : "implement"));
     if (adapter === "octopus" && command !== "tangle") return { ok: false, error: "unsupported_octopus_command", supported: ["tangle"] };
     const resumeBlock = resumeDecision

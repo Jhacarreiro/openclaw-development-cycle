@@ -16,6 +16,12 @@ writing outside the observed tree block publication, including explicit
 `finalize_delivery`. No clean, reset, forced push or automatic merge is part of
 partial preservation. A previously queued auto-merge is disabled.
 
+The command adapter records its initial Git commit before the first launch.
+Retries and corrections retain that starting point. For an older run or a
+checkout without an initial commit, the GitHub runner checks every commit
+that is not already tracked on `origin`. If no remote references are
+available, it checks the full history.
+
 The draft links the remaining work through issues:
 
 - Verified remaining review findings each become an issue, without a twelve-item

@@ -22,6 +22,7 @@ export interface RepositoryDeliveryDeps {
   effectiveImplementationRoot: ReturnType<typeof createOctopusOutput>["effectiveImplementationRoot"];
   repositoryDeliveryMissingRequiredOutput: ReturnType<typeof createOctopusOutput>["repositoryDeliveryMissingRequiredOutput"];
   resolveOctopusAttemptOutput: ReturnType<typeof createOctopusOutput>["resolveOctopusAttemptOutput"];
+  verifiedReviewTasks: ReturnType<typeof createOctopusOutput>["verifiedReviewTasks"];
   inventoryPreservedOctopusOutput: ReturnType<typeof createOctopusOutput>["inventoryPreservedOctopusOutput"];
 }
 
@@ -71,12 +72,17 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
         pr.isCrossRepository === true || pr.headRefOid !== current.head) {
       return { ok: false, error: "verification_recheck_pull_request_changed" };
     }
+    // Draft issues were necessarily generic while the verifier was pending.
+    // Freeze verified tasks before releasing the hold, even if the original
+    // report is subsequently changed or rotated away.
+    const verificationTasks = await deps.verifiedReviewTasks(current.handoff.verifiedFindingsPath);
+    if (!verificationTasks) return { ok: false, error: "followup_verification_incomplete" };
     const checkedAt = new Date().toISOString();
-    await saveJson(join(dir, "verification_recheck.json"), { checkedAt, previous, current, pullRequest: pr });
+    await saveJson(join(dir, "verification_recheck.json"), { checkedAt, previous, current, pullRequest: pr, verificationTasks });
     const next = await cycleStatus(dir, {
       outputRecovery: { ...current, sourcePhase: previous.sourcePhase, inventoriedAt: checkedAt },
       implementationOutputHandoff: current.handoff, reviewNonConvergence: null,
-      verificationRecheckedAt: checkedAt, followUpBlocked: null, requiredMechanicalValidation: true, validationEvidence: null,
+      verificationRecheckedAt: checkedAt, verificationTasks, followUpBlocked: null, requiredMechanicalValidation: true, validationEvidence: null,
       nextAction: "Verification is complete. Use start_followup to continue the remaining open issues on the same PR.",
     });
     return { ok: true, phase: next.phase, status: next };

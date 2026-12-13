@@ -62,6 +62,19 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
     return { findingsPath, doc, incomplete, complete };
   }
 
+  async function verifiedReviewTasks(reported: string) {
+    const { doc, complete } = await reviewDocument(reported);
+    if (!complete) return null;
+    return doc.findings
+      .filter((f: any) => f.severity === "normal" && f.verdict !== "false-positive")
+      .map((f: any) => {
+        const location = f.file ? ` (${f.file}${Number(f.line) > 0 ? ":" + Number(f.line) : ""})` : "";
+        const task = f.verdict === "confirmed" ? "Resolve confirmed finding" : "Investigate disputed finding";
+        const detail = [f.title, f.detail].filter(Boolean).join(" — ") || "Check the reviewed code against the original acceptance criteria.";
+        return `${task}${location}: ${detail}`.replace(/\s+/g, " ").trim();
+      }) as string[];
+  }
+
   async function resolveOctopusAttemptOutput(projectRoot: string, attemptId: string) {
     const safeAttemptId = cleanId(attemptId || "", "attempt");
     const manifestPath = join(runtimeHome, ".claude-octopus", "results", `.tangle-${safeAttemptId}-git.json`);
@@ -277,5 +290,5 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
     }
   }
 
-  return { execGit, effectiveImplementationRoot, repositoryDeliveryMissingRequiredOutput, resolveOctopusAttemptOutput, inventoryPreservedOctopusOutput, detectOctopusReviewInfrastructureFailure, detectOctopusReviewNonConvergence, octopusAttemptPristine };
+  return { execGit, effectiveImplementationRoot, repositoryDeliveryMissingRequiredOutput, resolveOctopusAttemptOutput, verifiedReviewTasks, inventoryPreservedOctopusOutput, detectOctopusReviewInfrastructureFailure, detectOctopusReviewNonConvergence, octopusAttemptPristine };
 }

@@ -51,7 +51,12 @@ current attempt's completed review manifest, the referenced findings
 document under the trusted results directory, the clean checkout and the
 live PR identity and head. Closing an issue alone cannot release the hold.
 A successful refresh leaves the run in `closed_partial` and records
-`verification_recheck.json`. Use an explicit `start_followup` for open work.
+`verification_recheck.json`. The refresh saves confirmed blocking findings
+and disputed findings as tasks, including locations and details. Dismissed
+findings and nits are excluded. Explicit `start_followup` adds the saved tasks
+to the open issues on that draft. A verified task can remain after a generic
+review issue was closed. No automatic launch or extra remote write occurs
+during recheck.
 
 Eligible failed implementations and review non-convergence can use the existing
 automatic follow-up policy. `DEVELOPMENT_CYCLE_FOLLOWUP_AUTO_START=false` disables

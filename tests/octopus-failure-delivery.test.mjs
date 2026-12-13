@@ -259,7 +259,7 @@ test("application rate-limit review prose cannot cancel progress; incomplete rev
 
 // A local repository adapter commits the draft and reports the same PR on
 // publication, verification refresh and issue lookup.
-async function useDraftAdapter(ctx) {
+async function useDraftAdapter(ctx, issueState = "OPEN") {
   await writeFile(join(ctx.root, "delivery-runner.sh"), `#!/usr/bin/env node
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
@@ -273,9 +273,31 @@ if (req.operation !== "issues" && git("status", "--porcelain")) {
 const commit = git("rev-parse", "HEAD");
 const branch = git("branch", "--show-current");
 const pullRequest = { number:7, url:"https://example.invalid/pull/7", state:"OPEN", headRefOid:commit, headRefName:branch };
-const issues = [{number:11,title:"Finish review",body:"Review remaining work",url:"https://example.invalid/issues/11",state:"OPEN"}];
+const issues = [{number:11,title:"Finish review",body:"Review remaining work",url:"https://example.invalid/issues/11",state:${JSON.stringify(issueState)}}];
 process.stdout.write(JSON.stringify({ok:true, commit, branch, pullRequest, issues}));
 `);
+}
+
+const completedReport = {
+  verification_status: "complete",
+  findings: [
+    { severity: "normal", verdict: "confirmed", file: "src/hello.ts", line: 42, title: "Handle a blank name", detail: "Trim whitespace before choosing the greeting." },
+    { severity: "normal", verdict: "false-positive", title: "Dismissed report" },
+    { severity: "nit", verdict: "confirmed", title: "Optional formatting" },
+  ],
+};
+
+async function checkContinuation(t, label, partial, continued) {
+  const session = JSON.parse(await readFile(continued.directImplementationStatus, "utf8"));
+  const prompt = await readFile(session.promptPath, "utf8");
+  assert.match(prompt, /Resolve confirmed finding \(src\/hello.ts:42\): Handle a blank name/);
+  assert.match(prompt, /Trim whitespace before choosing the greeting/);
+  assert.doesNotMatch(prompt, /Dismissed report|Optional formatting/);
+  assert.equal(continued.followUp.verificationTasks.length, 1);
+  t.diagnostic(JSON.stringify({ origin: label, phase: partial.status.phase,
+    before: partial.status.outputRecovery.reviewVerification, draft: partial.status.repositoryDelivery.pullRequest.number,
+    sameCommit: partial.status.repositoryDelivery.commit === continued.followUp.commit,
+    continuation: continued.phase, confirmedTaskInPrompt: continued.followUp.verificationTasks[0] }));
 }
 
 test("recheck requires a complete verifier document bound to the preserved attempt and PR", async t => {
@@ -294,7 +316,7 @@ test("recheck requires a complete verifier document bound to the preserved attem
   assert.equal((await invoke()).error, "followup_verification_incomplete");
   await writeFile(findings, JSON.stringify({ verification_status: "pending", findings:[{verdict:"confirmed"}] }));
   assert.equal((await invoke()).error, "followup_verification_incomplete");
-  await writeFile(findings, JSON.stringify({ findings:[{verdict:"confirmed"}] }));
+  await writeFile(findings, JSON.stringify(completedReport));
   await writeFile(join(outputPath, "changed.txt"), "not reviewed\n");
   assert.equal((await invoke()).error, "verification_recheck_output_changed");
   await rm(join(outputPath, "changed.txt"));
@@ -303,10 +325,14 @@ test("recheck requires a complete verifier document bound to the preserved attem
   assert.equal(restored.status.phase,"closed_partial");
   assert.equal(restored.status.outputRecovery.reviewVerification,"complete");
   assert.equal(restored.status.validationEvidence,null);
+  await rm(findings); // only the frozen recheck can supply these tasks now
+  await useDraftAdapter(ctx, "CLOSED");
   assert.equal((await reconcile(ctx)).automaticFollowUp,null);
   const continued = detailsOf(await ctx.tool.execute("continue",{ action:"start_followup", project:ctx.project, fromRunId:ctx.runId }));
   assert.equal(continued.ok,true,JSON.stringify(continued));
   assert.equal(continued.followUp.pullRequest.number,7);
+  assert.deepEqual(continued.followUp.issues, []);
+  await checkContinuation(t, "current", partial, continued);
 });
 
 test("resuming a published review failure validates and completes the same draft by default", async t => {
@@ -353,7 +379,7 @@ if (process.env.DEVELOPMENT_CYCLE_TEST_PREVIOUS_PLUGIN) {
     await forceNonZero(ctx.launched);
     const statusPath = join(ctx.launched.dir, "status.json");
     const previous = await readFile(statusPath, "utf8");
-    const { default: plugin } = await import(`../dist/index.js?upgrade=${Date.now()}`);
+    const { default: plugin } = await import(`${process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN || "../dist/index.js"}?upgrade=${Date.now()}`);
     plugin.register({ pluginConfig: {}, registerTool(v) { ctx.tool = v; } });
     const invoke = async (action, params = ctx.params) => detailsOf(await ctx.tool.execute(action, { action, ...params }));
     assert.equal((await invoke("status")).status.implementationAttemptId, attempt);
@@ -366,7 +392,7 @@ if (process.env.DEVELOPMENT_CYCLE_TEST_PREVIOUS_PLUGIN) {
     const followup = { project: ctx.project, fromRunId: ctx.runId };
     assert.equal((await invoke("start_followup", followup)).error, "followup_verification_incomplete");
     assert.equal((await invoke("recheck_verification")).error, "followup_verification_incomplete");
-    await writeFile(findings, JSON.stringify({ verification_status: "complete", findings: [] }));
+    await writeFile(findings, JSON.stringify(completedReport));
     const released = await invoke("recheck_verification");
     assert.equal(released.ok, true, released.error);
     assert.equal(released.status.validationEvidence, null);
@@ -376,13 +402,14 @@ if (process.env.DEVELOPMENT_CYCLE_TEST_PREVIOUS_PLUGIN) {
     assert.equal(next.followUp.pullRequest.number, 7);
     assert.equal(next.followUp.commit, partial.status.repositoryDelivery.commit);
     assert.equal(next.followUp.issues[0].number, 11);
+    await checkContinuation(t, "pre-PR main", partial, next);
     assert.equal((await invoke("start_followup", followup)).error, "followup_already_started");
   });
 }
 
 if (process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN) {
   async function upgrade(ctx) {
-    const { default: plugin } = await import(`../dist/index.js?stable=${Date.now()}`);
+    const { default: plugin } = await import(`${process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN || "../dist/index.js"}?stable=${Date.now()}`);
     plugin.register({ pluginConfig: {}, registerTool(v) { ctx.tool = v; } });
     return async (action, params = ctx.params) => detailsOf(await ctx.tool.execute(action, { action, ...params }));
   }
@@ -430,6 +457,11 @@ if (process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN) {
     assert.equal(continued.status.projectWikiPath, ctx.projectWikiPath);
     assert.equal(continued.status.projectRoot, ctx.checkout);
     assert.equal((await invoke("status")).status.followUpRunId, followup.runId);
+    t.diagnostic(JSON.stringify({ origin: "v0.2.1 command", exit, phase: partial.status.phase,
+      adapter: continued.status.implementationAdapter, branch: partial.status.repositoryDelivery.branch,
+      preservedFile: await git(ctx.checkout, "show", "HEAD:partial.txt"),
+      draft: request.draft, pullRequest: followup.followUp.pullRequest.number, issue: followup.followUp.issues[0].number,
+      planUnchanged: plan === await readFile(followup.followUp.originalPlan, "utf8"), continuation: continued.status.phase }));
   });
 
   test("v0.2.1 Octopus sessions without attempt IDs never borrow a later worktree", async t => {
@@ -459,7 +491,7 @@ if (process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN) {
     const manifestPath = partial.status.implementationOutputHandoff.manifestPath;
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
     const findings = join(ctx.home, ".claude-octopus", "results", "verified.json");
-    await writeFile(findings, JSON.stringify({ verification_status: "complete", findings: [] }));
+    await writeFile(findings, JSON.stringify(completedReport));
     await writeFile(manifestPath, JSON.stringify({ ...manifest, reviewVerification: "complete", reviewFindings: findings }));
     assert.equal((await invoke("recheck_verification")).ok, true);
     const followup = await invoke("start_followup", { project: ctx.project, fromRunId: ctx.runId });
@@ -467,5 +499,6 @@ if (process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN) {
     assert.equal(followup.followUp.pullRequest.number, 7);
     assert.equal(followup.followUp.commit, partial.status.repositoryDelivery.commit);
     assert.equal(await readFile(followup.followUp.originalPlan, "utf8"), originalPlan);
+    await checkContinuation(t, "v0.2.1 Octopus plus explicit retry", partial, followup);
   });
 }

@@ -40,6 +40,7 @@ export function buildFollowUpPlan(input: {
   projectRoot: string;
   projectWikiPath: string;
   issues: Array<{ number: number; title: string; body: string; url: string }>;
+  verificationTasks?: string[];
   originalPlan: string;
 }) {
   const tasks = input.issues.map((issue, index) => {
@@ -55,6 +56,7 @@ export function buildFollowUpPlan(input: {
     "## Ordered implementation tasks",
     "",
     ...tasks,
+    ...(input.verificationTasks || []).map((task, i) => `${tasks.length + i + 1}. ${task}`),
     "",
     "## Remaining issue details and acceptance criteria",
     "",
@@ -113,7 +115,9 @@ export function createFollowUp(deps: FollowUpDeps) {
     const issueNumbers = [...new Set([...(source?.followUp?.issues || []), ...(delivery?.issues || [])]
       .map((issue: any) => Number(issue?.number)).filter((n: number) => Number.isInteger(n) && n > 0))];
     if (!delivery?.ok || !pullRequestNumber || !branch) return { ok: false as const, error: "followup_source_has_no_delivery_pull_request" };
-    if (!issueNumbers.length) return { ok: false as const, error: "followup_source_has_no_issues" };
+    const verificationTasks: string[] = source.verificationRecheckedAt && Array.isArray(source.verificationTasks)
+      ? source.verificationTasks : [];
+    if (!issueNumbers.length && !verificationTasks.length) return { ok: false as const, error: "followup_source_has_no_issues" };
     const generation = Number(source?.followUp?.generation || 0) + 1;
     if (generation > repositoryDeliveryConfig.followUpMaxGenerations) {
       return { ok: false as const, error: "followup_generation_limit", generation, limit: repositoryDeliveryConfig.followUpMaxGenerations };
@@ -147,7 +151,7 @@ export function createFollowUp(deps: FollowUpDeps) {
       return { ok: false as const, error: "followup_pull_request_moved", expected: head.stdout.trim(), actual: pullRequest.headRefOid || null };
     }
     const issues = (state.issues || []).filter((issue: any) => String(issue?.state || "").toUpperCase() === "OPEN");
-    if (!issues.length) return { ok: false as const, error: "followup_no_open_issues" };
+    if (!issues.length && !verificationTasks.length) return { ok: false as const, error: "followup_no_open_issues" };
 
     const originalPlan = await readTextIfExists(String(source?.followUp?.originalPlan || source?.plan || join(sourceDir, "implementation_plan.md")));
     const planText = buildFollowUpPlan({
@@ -157,6 +161,7 @@ export function createFollowUp(deps: FollowUpDeps) {
       projectRoot,
       projectWikiPath: String(source?.projectWikiPath || ""),
       issues,
+      verificationTasks,
       originalPlan,
     });
     return {
@@ -174,6 +179,7 @@ export function createFollowUp(deps: FollowUpDeps) {
         ...(pullRequest.baseRefName ? { baseBranch: String(pullRequest.baseRefName) } : {}),
         commit: head.stdout.trim(),
         pullRequest: { number: pullRequestNumber, url: String(pullRequest.url || "") },
+        ...(verificationTasks.length ? { verificationTasks } : {}),
         issues: issues.map((issue: any) => ({ number: issue.number, title: issue.title, url: issue.url })),
         originalPlan: String(source?.followUp?.originalPlan || source?.plan || join(sourceDir, "implementation_plan.md")),
       },

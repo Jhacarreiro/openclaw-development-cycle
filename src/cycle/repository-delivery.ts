@@ -184,7 +184,7 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       classification,
       draft: classification === "partial",
       preservedBaseline: status?.outputRecovery?.ok ? status.outputRecovery.baseline : null,
-      baseBranch: String(params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch || "main"),
+      baseBranch: String(status?.followUp?.baseBranch || params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch || "main"),
       // A decision the implementation left for a person keeps the PR open for them to merge after answering.
       autoMerge: operation !== "status" && classification === "success" && repositoryDeliveryConfig.autoMergeSuccessful && status?.pendingDecision?.status !== "pending",
       pendingDecisions: status?.pendingDecision?.status === "pending"
@@ -192,6 +192,8 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       findings: repositoryFindings(status),
       ...(status?.followUp?.branch ? {
         targetBranch: String(status.followUp.branch),
+        targetPullRequest: status.followUp.pullRequest,
+        targetCommit: status.followUp.commit,
         closesIssues: (status.followUp.issues || []).map((issue: any) => Number(issue?.number)).filter((n: number) => Number.isInteger(n) && n > 0),
       } : {}),
       existingDelivery: status?.repositoryDelivery || null,

@@ -34,12 +34,15 @@ else if(a[0]==="api"&&a[1]==="user") process.stdout.write(JSON.stringify({login:
 else if(a[0]==="pr"&&a[1]==="view") {
   if(!fs.existsSync(d+"/pr")) process.exit(1);
   const merged=process.env.TEST_PR_MERGED==="1";
-  process.stdout.write(JSON.stringify({number:42,url:"https://github.test/acme/demo/pull/42",state:merged?"MERGED":"OPEN",isDraft:fs.existsSync(d+"/draft")||process.env.TEST_PR_DRAFT==="1",mergedAt:merged?"2026-08-20T17:00:00Z":null,autoMergeRequest:process.env.TEST_PR_AUTO_MERGE==="1"?{mergeMethod:"SQUASH"}:null}));
+  const pushed=fs.existsSync(d+"/git-push-env.json");
+  const overrides=JSON.parse((pushed?process.env.TEST_AFTER_PUSH:process.env.TEST_BEFORE_PUSH)||"{}");
+  process.stdout.write(JSON.stringify({number:42,url:"https://github.test/acme/demo/pull/42",state:merged?"MERGED":"OPEN",isDraft:fs.existsSync(d+"/draft")||process.env.TEST_PR_DRAFT==="1",mergedAt:merged?"2026-08-20T17:00:00Z":null,autoMergeRequest:process.env.TEST_PR_AUTO_MERGE==="1"?{mergeMethod:"SQUASH"}:null,
+    headRefName:"feat/test",headRefOid:pushed?"abc123def456":"a".repeat(40),baseRefName:"main",isCrossRepository:false,...overrides}));
 } else if(a[0]==="pr"&&a[1]==="create") {
   fs.writeFileSync(d+"/pr","1");
   if(a.includes("--draft")) fs.writeFileSync(d+"/draft","1");
   process.stdout.write("https://github.test/acme/demo/pull/42\\n");
-} else if(a[0]==="issue"&&a[1]==="list") process.stdout.write("[]");
+} else if(a[0]==="issue"&&a[1]==="list") process.stdout.write(process.env.TEST_ISSUES||"[]");
 else if(a[0]==="issue"&&a[1]==="create") {
   let n=100; try{n=Number(fs.readFileSync(d+"/issue-n","utf8"))}catch{}
   if(process.env.TEST_ISSUE_FAIL_AT===String(n+1)&&!fs.existsSync(d+"/issue-failed")) { fs.writeFileSync(d+"/issue-failed","1"); process.exit(1); }
@@ -88,20 +91,55 @@ test("a publication retry reuses issues recorded before a later operation failed
   assert.equal(journal.issues.length,2);
 });
 
+test("generic tasks reuse only issues linked to this PR", async () => {
+  const f = await fixture();
+  const title = "Follow-up: verify output";
+  const list = [13,42].map(number => ({ number, title, body:`Created from development-cycle run demo.\nRelated PR: https://github.test/acme/demo/pull/${number}\n` }));
+  const result = await runFixture(f, { classification:"partial", findings:["verify output"] }, { TEST_ISSUES:JSON.stringify(list) });
+  assert.deepEqual(result.issues.map(issue => issue.number), [42]);
+});
+
 test("recovered commits receive the same sensitive-path checks as dirty files", async () => {
   const f = await fixture("");
   await assert.rejects(runFixture(f, { classification:"partial", preservedBaseline:"a".repeat(40), findings:[] }, { TEST_COMMITTED_PATHS:"config/credentials.json\n" }), /refusing_sensitive_paths/);
   assert.equal(await readFile(join(f.state,"gh.log"),"utf8").catch(()=>""), "");
 });
 
+const followUp = {
+  targetBranch:"feat/test", targetCommit:"a".repeat(40),
+  targetPullRequest:{ number:42, url:"https://github.test/acme/demo/pull/42" },
+  classification:"success", autoMerge:true,
+};
+
 test("a validated continuation marks its draft ready before queuing merge", async () => {
   const f = await fixture("");
   await writeFile(join(f.state,"pr"),"1");
-  await runFixture(f, { classification:"success", targetBranch:"feat/test", autoMerge:true }, { TEST_PR_DRAFT:"1" });
+  await runFixture(f, followUp, { TEST_PR_DRAFT:"1" });
   const calls = (await readFile(join(f.state,"gh.log"),"utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(calls.find(a => a[0]==="pr" && a[1]==="view")[2], "42");
   const ready = calls.findIndex(a => a[0]==="pr" && a[1]==="ready" && !a.includes("--undo"));
   const merge = calls.findIndex(a => a[0]==="pr" && a[1]==="merge" && a.includes("--auto"));
   assert.ok(ready >= 0 && merge > ready);
+  assert.equal(calls[merge].at(-2), "--match-head-commit");
+  assert.equal(calls[merge].at(-1), "abc123def456");
+});
+
+test("a follow-up refuses a different PR, branch, repository, base, state or revision before push", async () => {
+  for (const change of [{ number:99 }, { headRefName:"renamed" }, { url:"https://github.test/other/demo/pull/42" },
+    { isCrossRepository:true }, { baseRefName:"release" }, { state:"CLOSED" }, { headRefOid:"b".repeat(40) }]) {
+    const f = await fixture("");
+    await writeFile(join(f.state,"pr"),"1");
+    await assert.rejects(runFixture(f, followUp, { TEST_BEFORE_PUSH:JSON.stringify(change) }), /followup_pull_request_/);
+    assert.doesNotMatch(await readFile(join(f.state, "git.log"), "utf8"), /"push"/);
+  }
+});
+
+test("a PR changed after push cannot be replaced, marked ready or merged", async () => {
+  const f = await fixture("");
+  await writeFile(join(f.state,"pr"),"1");
+  await assert.rejects(runFixture(f, followUp, { TEST_AFTER_PUSH:'{"state":"CLOSED"}' }), /followup_pull_request_not_open/);
+  assert.match(await readFile(join(f.state,"git.log"),"utf8"), /"push"/);
+  assert.doesNotMatch(await readFile(join(f.state,"gh.log"),"utf8"), /"pr","(?:create|ready|merge)"/);
 });
 
 test("long findings with the same title prefix remain distinct issues", async () => {

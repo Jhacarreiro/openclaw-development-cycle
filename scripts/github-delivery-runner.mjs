@@ -87,7 +87,7 @@ if (req.operation === "issues") {
     if (!Number.isInteger(number) || number <= 0) continue;
     issues.push(JSON.parse(run("gh", ["issue", "view", String(number), "--json", "number,title,body,state,url"])));
   }
-  const pullRequest = req.pullRequest ? JSON.parse(run("gh", ["pr", "view", String(req.pullRequest), "--json", "number,url,state,headRefName,headRefOid"])) : null;
+  const pullRequest = req.pullRequest ? JSON.parse(run("gh", ["pr", "view", String(req.pullRequest), "--json", "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository"])) : null;
   process.stdout.write(JSON.stringify({ ok: true, operation: "issues", issues, pullRequest }));
   process.exit(0);
 }
@@ -150,22 +150,51 @@ const commit = run("git", ["rev-parse", "HEAD"]);
 // instead of dropping commits if the branch moved since.
 const targetBranch = safe(req.targetBranch);
 const prBranch = targetBranch || branch;
+const target = req.targetPullRequest;
+if (targetBranch) {
+  if (!Number.isSafeInteger(target?.number) || target.number < 1 || !target.url
+    || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(req.targetCommit)) throw new Error("followup_target_missing");
+  run("git", ["merge-base", "--is-ancestor", req.targetCommit, commit]);
+}
 const findPullRequest = () => {
   try {
-    return JSON.parse(run("gh", ["pr", "view", prBranch, "--json", "number,url,state,isDraft"]));
+    const ref = targetBranch ? String(target.number) : prBranch;
+    return JSON.parse(run("gh", ["pr", "view", ref, "--json", "number,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository"]));
   } catch {
     return null;
   }
 };
+function checkFollowUp(pr, pushed = false) {
+  if (!targetBranch) return;
+  if (pr?.state !== "OPEN") throw new Error(`followup_pull_request_not_open:${prBranch}`);
+  if (pr.number !== target.number || pr.url !== target.url || pr.headRefName !== targetBranch
+    || pr.baseRefName !== req.baseBranch || pr.isCrossRepository !== false) {
+    throw new Error("followup_pull_request_mismatch");
+  }
+  // A retry after a successful push can see our own commit already published.
+  if (pr.headRefOid !== commit && (pushed || pr.headRefOid !== req.targetCommit)) {
+    throw new Error("followup_pull_request_moved");
+  }
+}
+function holdPartial(pr) {
+  if (req.classification !== "partial" || pr?.state !== "OPEN") return;
+  const ref = String(pr.number);
+  if (!pr.isDraft) run("gh", ["pr", "ready", ref, "--undo"]);
+  const current = JSON.parse(run("gh", ["pr", "view", ref, "--json", "autoMergeRequest"]));
+  if (current.autoMergeRequest) run("gh", ["pr", "merge", ref, "--disable-auto"]);
+}
 // Check before pushing: commits pushed to a closed or merged PR's branch
 // would land outside any PR.
 const beforePush = findPullRequest();
-if (targetBranch && beforePush?.state !== "OPEN") throw new Error(`followup_pull_request_not_open:${prBranch}`);
+checkFollowUp(beforePush);
 if (req.classification === "partial" && beforePush?.state === "MERGED") throw new Error(`partial_pull_request_already_merged:${prBranch}`);
+// An existing PR must already be held when the new commits become visible.
+holdPartial(beforePush);
 await pushWithGitHubToken(targetBranch ? `HEAD:refs/heads/${targetBranch}` : branch);
 
 const repository = run("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
 let pullRequest = findPullRequest();
+checkFollowUp(pullRequest, true);
 if (!pullRequest || pullRequest.state === "CLOSED") {
   const bodyDir = await mkdtemp(join(tmpdir(), "development-cycle-pr-body-"));
   const bodyPath = join(bodyDir, `development-cycle-${safe(req.runId)}-pr.md`);
@@ -215,14 +244,13 @@ async function recordProgress() {
   } finally { await rm(dir, { recursive:true, force:true }); }
 }
 if (req.classification === "partial") {
-  if (pullRequest.state === "OPEN") {
-    if (!pullRequest.isDraft) run("gh", ["pr", "ready", String(pullRequest.number), "--undo"]);
-    const current = JSON.parse(run("gh", ["pr", "view", String(pullRequest.number), "--json", "autoMergeRequest"]));
-    if (current.autoMergeRequest) run("gh", ["pr", "merge", String(pullRequest.number), "--disable-auto"]);
-  }
+  if (beforePush?.number !== pullRequest.number) holdPartial(pullRequest);
   let existing = [];
   try {
-    existing = JSON.parse(run("gh", ["issue", "list", "--state", "all", "--limit", "100", "--json", "number,title,url"]));
+    // Generic validation tasks often have the same title on unrelated PRs.
+    existing = JSON.parse(run("gh", ["issue", "list", "--state", "open", "--limit", "100", "--json", "number,title,url,body"]))
+      .filter(item => String(item.body || "").split(/\r?\n/)[1] === `Related PR: ${pullRequest.url}`)
+      .map(({ number, title, url }) => ({ number, title, url }));
   } catch {}
   existing.push(...knownIssues);
   for (const finding of req.findings || []) {
@@ -318,7 +346,7 @@ if (pendingDecisions.length && pullRequest?.state === "OPEN") {
 let merged = pullRequest?.state === "MERGED";
 let mergeQueued = false;
 if (req.classification === "success" && req.autoMerge && !merged) {
-  run("gh", ["pr", "merge", String(pullRequest.number), "--squash", "--auto"]);
+  run("gh", ["pr", "merge", String(pullRequest.number), "--squash", "--auto", "--match-head-commit", commit]);
   mergeQueued = true;
   try {
     const after = JSON.parse(run("gh", ["pr", "view", String(pullRequest.number), "--json", "state,mergedAt"]));

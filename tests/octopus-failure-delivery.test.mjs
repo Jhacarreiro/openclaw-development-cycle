@@ -221,6 +221,12 @@ test("incomplete verification opens validation work instead of candidate-defect 
   assert.match(request.findings.join("\n"),/Complete independent review/);
   assert.doesNotMatch(request.findings.join("\n"),/Speculative defect|Unverified candidate/);
   assert.equal(out.automaticFollowUp,null);
+  const explicit = detailsOf(await ctx.tool.execute("continue", {
+    action:"start_followup", project:ctx.project, fromRunId:ctx.runId,
+  }, undefined, undefined));
+  assert.equal(explicit.error,"followup_verification_incomplete");
+  assert.equal(explicit.runId,null);
+  assert.deepEqual(JSON.parse(await readFile(ctx.deliveryMarker,"utf8")),request);
 });
 
 test("application rate-limit review prose cannot cancel progress; incomplete review still preserves remaining validation", async t => {

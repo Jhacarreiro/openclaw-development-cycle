@@ -63,7 +63,7 @@ for (const reviewStopped of [true,false]) test(`A partial delivery (${reviewStop
     "const head = String(execFileSync('git', ['rev-parse', 'HEAD'])).trim();",
     "if (req.operation === 'issues') {",
     "  process.stdout.write(JSON.stringify({ ok: true, operation: 'issues',",
-    "    pullRequest: { number: 7, url: 'https://example.invalid/pull/7', state: 'OPEN', headRefOid: head },",
+    "    pullRequest: { number: 7, url: 'https://example.invalid/pull/7', state: 'OPEN', headRefName: String(execFileSync('git', ['branch', '--show-current'])).trim(), headRefOid: head },",
     "    issues: [",
     "      { number: 11, state: 'OPEN', url: 'https://example.invalid/issues/11', title: 'Follow-up: Publish never checks the hash-bound approval (src/workflow.ts:370)', body: 'Created from development-cycle run x.\\n\\nFinding:\\nPublish never checks the hash-bound approval (src/workflow.ts:370): Compare the approval hash before posting.\\n\\nAcceptance criteria:\\n- Resolve it.' },",
     "      { number: 12, state: 'CLOSED', url: 'https://example.invalid/issues/12', title: 'Follow-up: Database files are created without O_NOFOLLOW (src/db.ts:12)', body: '' },",

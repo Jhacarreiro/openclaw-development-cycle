@@ -36,6 +36,13 @@ implementation, uses the original approved plan as acceptance context, and
 pushes new commits to the **same PR branch, fast-forward only**. It does not
 assume that the interrupted run implemented the whole original plan.
 
+The GitHub runner looks up the original PR by number and checks its URL,
+head branch, base branch, repository and commit before pushing. It checks
+again before updating the PR. A renamed or reused branch stops delivery.
+Both explicit and automatic continuations stay blocked while independent
+verification is incomplete. In this case review the preserved draft and
+finish the validation issue before considering any new implementation.
+
 Eligible failed implementations and review non-convergence can use the existing
 automatic follow-up policy. `DEVELOPMENT_CYCLE_FOLLOWUP_AUTO_START=false` disables
 it; `DEVELOPMENT_CYCLE_FOLLOWUP_MAX_GENERATIONS` bounds it (default two). Exhausting

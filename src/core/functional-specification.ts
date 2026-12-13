@@ -115,7 +115,7 @@ export function verifyPreparation(record: FactoryPreparation, specHash: string, 
 }
 
 export function verifyEvaluation(record: any, preparation: FactoryPreparation, digest: string,
-  expected: { root: string; base: string; head: string; fingerprint: string; changedFiles: string[] }) {
+  expected: { root: string; base: string; head: string; fingerprint: string; changedFiles: string[] }, criteria: Criterion[]) {
   const checkout = record?.checkout;
   if (record?.schemaVersion !== 1 || record?.stage !== "evaluated" || record?.preparationSha256 !== digest ||
       checkout?.root !== expected.root || checkout.base !== expected.base || checkout.head !== expected.head ||
@@ -124,11 +124,17 @@ export function verifyEvaluation(record: any, preparation: FactoryPreparation, d
     throw new Error("factory_evaluation_identity_mismatch");
   }
   const remaining = new Set(preparation.holdoutIds);
+  const failed = new Set<string>();
   let points = 0;
   if (!Array.isArray(record.holdouts)) throw new Error("factory_holdouts_missing");
   for (const item of record.holdouts) {
     if (!remaining.delete(item?.id) || !["PASS", "PARTIAL", "FAIL"].includes(item?.verdict) ||
       typeof item?.evidence !== "string" || !item.evidence.trim()) throw new Error("factory_holdout_invalid");
+    // Only the approved identifier can leave the private evaluation.
+    if (item.verdict !== "PASS") {
+      const id = item.evidence.trim().match(/^\[([A-Z][A-Z0-9_-]*)\]/)?.[1];
+      if (id) failed.add(id);
+    }
     points += item.verdict === "PASS" ? 1 : item.verdict === "PARTIAL" ? 0.5 : 0;
   }
   if (remaining.size) throw new Error("factory_holdouts_missing");
@@ -142,5 +148,6 @@ export function verifyEvaluation(record: any, preparation: FactoryPreparation, d
   const score = Number((s.behavior_coverage * 0.4 + s.constraint_adherence * 0.2 + s.holdout_pass_rate * 0.25 + s.quality * 0.15).toPrecision(15));
   const verdict = score >= target ? "PASS" : score >= Number((target - 0.05).toPrecision(15)) ? "WARN" : "FAIL";
   if (Math.abs(score - s.composite) > 1e-12 || s.verdict !== verdict) throw new Error("factory_score_mismatch");
-  return { verdict, score, target, holdoutCount: preparation.holdoutIds.length, holdoutRate: rate, passed: verdict === "PASS" && rate === 1 };
+  const failedCriterionIds = criteria.filter(c => failed.has(c.id)).map(c => c.id);
+  return { verdict, score, target, failedCriterionIds, holdoutCount: preparation.holdoutIds.length, holdoutRate: rate, passed: verdict === "PASS" && rate === 1 };
 }

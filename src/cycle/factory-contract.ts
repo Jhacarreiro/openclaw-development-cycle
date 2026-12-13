@@ -193,7 +193,7 @@ export async function verifiedFactoryResult(cycleRoot: string, status: any, root
   if (!validationEvidenceMatches(status.validationEvidence, status.implementationAttemptId, snapshot.root, snapshot)) throw new Error("validation_evidence_stale");
   const path = join(evidenceRoot(cycleRoot, state, evaluation.id), "evaluation.json");
   const record = JSON.parse(await readEvidence(path, evaluation.digest));
-  const summary = verifyEvaluation(record, prepared.record, state.preparation!.digest, snapshot);
+  const summary = verifyEvaluation(record, prepared.record, state.preparation!.digest, snapshot, contract.criteria);
   if (!summary.passed) throw new Error("factory_acceptance_failed");
   if (JSON.stringify(summary) !== JSON.stringify(evaluation.summary)) throw new Error("factory_evaluation_changed");
   const policy = factoryReviewPolicy(contract.policy, prepared.record, status);

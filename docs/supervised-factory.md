@@ -136,7 +136,11 @@ development_cycle action=reconcile project=demo runId=<id> autoRunFinalValidatio
 4. `evaluate_factory` uses the frozen split. The cycle checks the receipt,
    the checkout fingerprint, all scenario IDs and the weighted score
    (40% behavior, 20% constraints, 25% holdouts, 15% quality). A score below
-   target or **any** partial or failed holdout requires revision.
+   target or **any** partial or failed holdout requires revision. When the
+   reviewer cites an approved criterion at the start of its evidence, the
+   follow-up issue names that criterion. The next attempt receives the
+   original approved specification. Test inputs and verdict text stay private.
+   Without a matching ID the issue requests a general specification review.
 5. Council reviews the cumulative diff when required. An explicit decision
    uses `request_final_validation` then `record_final_validation` with
    `validationText` starting with `go`, `revise` or `stop`. Use

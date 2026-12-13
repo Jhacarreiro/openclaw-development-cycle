@@ -63,7 +63,7 @@ if (mode === "factory-prepare") {
   if (scenario.stale) checkout.fingerprint = "0".repeat(64);
   if (scenario.mutate) await appendFile(join(root, "src", "hello.txt"), "extra\n");
   const holdouts = holdoutIds.map(id => ({
-    id, verdict: scenario.fail && id === "2" ? "FAIL" : "PASS", evidence: "secret-canary-" + id,
+    id, verdict: scenario.fail && id === "2" ? "FAIL" : "PASS", evidence: (id === "2" ? (scenario.criterion || "[AC-2]") : "[AC-1]") + " secret-canary-" + id,
   }));
   if (scenario.omit) holdouts.pop();
   const rate = scenario.fail ? 0.75 : 1;

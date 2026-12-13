@@ -22,6 +22,7 @@ if(a[0]==="push") fs.writeFileSync(d+"/git-push-env.json",JSON.stringify({askpas
 if(a[0]==="status") process.stdout.write(a.includes("-z")?(process.env.TEST_GIT_STATUS||"").replace(/\\n/g,"\\0"):(process.env.TEST_GIT_STATUS||""));
 else if(a[0]==="branch") process.stdout.write(process.env.TEST_BRANCH||"feat/test");
 else if(a[0]==="diff"&&a.includes("--cached")) process.stdout.write("src/app.ts\\n");
+else if(a[0]==="log"&&a.includes("--name-only")) process.stdout.write((process.env.TEST_COMMITTED_PATHS||"").replace(/\\n/g,"\\0"));
 else if(a[0]==="rev-parse") process.stdout.write("abc123def456\\n");
 else if(a[0]==="config") { if(process.env.TEST_GIT_EMAIL) process.stdout.write(process.env.TEST_GIT_EMAIL+"\\n"); else process.exit(1); }
 `;
@@ -30,17 +31,46 @@ const fs=require("fs"), a=process.argv.slice(2), d=process.env.TEST_STATE_DIR;
 fs.appendFileSync(d+"/gh.log",JSON.stringify(a)+"\\n");
 if(a[0]==="repo") process.stdout.write("acme/demo\\n");
 else if(a[0]==="api"&&a[1]==="user") process.stdout.write(JSON.stringify({login:"octo-bot",id:4242}));
-else if(a[0]==="pr"&&a[1]==="view") {
-  if(!fs.existsSync(d+"/pr")) process.exit(1);
+else if(a[0]==="api"&&a.includes("PATCH")) {
+  const update=JSON.parse(fs.readFileSync(a[a.indexOf("--input")+1],"utf8"));
+  fs.writeFileSync(d+"/body",update.body);
+} else if(a[0]==="pr"&&(a[1]==="view"||a[1]==="list")) {
+  if(process.env.TEST_LOOKUP_FAIL==="1") process.exit(1);
+  if(!fs.existsSync(d+"/pr")) {
+    if(a[1]==="list") { process.stdout.write("[]"); process.exit(0); }
+    process.exit(1);
+  }
   const merged=process.env.TEST_PR_MERGED==="1";
-  process.stdout.write(JSON.stringify({number:42,url:"https://github.test/acme/demo/pull/42",state:merged?"MERGED":"OPEN",mergedAt:merged?"2026-08-20T17:00:00Z":null,autoMergeRequest:process.env.TEST_PR_AUTO_MERGE==="1"?{mergeMethod:"SQUASH"}:null}));
+  const pushed=fs.existsSync(d+"/git-push-env.json");
+  const overrides=JSON.parse((pushed?process.env.TEST_AFTER_PUSH:process.env.TEST_BEFORE_PUSH)||"{}");
+  const record={number:42,url:"https://github.test/acme/demo/pull/42",state:merged?"MERGED":"OPEN",isDraft:!fs.existsSync(d+"/ready")&&(fs.existsSync(d+"/draft")||process.env.TEST_PR_DRAFT==="1"),mergedAt:merged?"2026-08-20T17:00:00Z":null,autoMergeRequest:process.env.TEST_PR_AUTO_MERGE==="1"?{mergeMethod:"SQUASH"}:null,
+    body:fs.existsSync(d+"/body")?fs.readFileSync(d+"/body","utf8"):"",
+    headRefName:"feat/test",headRefOid:pushed?"abc123def456":"a".repeat(40),baseRefName:"main",isCrossRepository:false,...overrides};
+  const records = process.env.TEST_AMBIGUOUS==="1" ? [record,{...record,number:43}] : [record];
+  process.stdout.write(JSON.stringify(a[1]==="list"?records:record));
+} else if(a[0]==="pr"&&a[1]==="ready") {
+  if(process.env.TEST_SKIP_TRANSITION!=="1") fs.writeFileSync(d+(a.includes("--undo")?"/draft":"/ready"),"1");
 } else if(a[0]==="pr"&&a[1]==="create") {
   fs.writeFileSync(d+"/pr","1");
+  fs.copyFileSync(a[a.indexOf("--body-file")+1],d+"/body");
+  if(a.includes("--draft")) fs.writeFileSync(d+"/draft","1");
   process.stdout.write("https://github.test/acme/demo/pull/42\\n");
-} else if(a[0]==="issue"&&a[1]==="list") process.stdout.write("[]");
+} else if(a[0]==="issue"&&a[1]==="list") {
+  if(process.env.TEST_ISSUE_LIST_FAIL==="1") process.exit(1);
+  process.stdout.write(process.env.TEST_ISSUES||"[]");
+} else if(a[0]==="issue"&&a[1]==="view") {
+  if(process.env.TEST_ISSUE_READ_FAIL===a[2]) process.exit(1);
+  const issue=JSON.parse(fs.readFileSync(d+"/issue-"+a[2],"utf8"));
+  if(process.env.TEST_ISSUE_CLOSED===a[2]) issue.state="CLOSED";
+  if(process.env.TEST_ISSUE_UNLINKED===a[2]) issue.body="";
+  process.stdout.write(JSON.stringify(issue));
+}
 else if(a[0]==="issue"&&a[1]==="create") {
   let n=100; try{n=Number(fs.readFileSync(d+"/issue-n","utf8"))}catch{}
+  if(process.env.TEST_ISSUE_FAIL_AT===String(n+1)&&!fs.existsSync(d+"/issue-failed")) { fs.writeFileSync(d+"/issue-failed","1"); process.exit(1); }
   n++; fs.writeFileSync(d+"/issue-n",String(n));
+  fs.writeFileSync(d+"/issue-"+n,JSON.stringify({number:n,state:"OPEN",title:a[a.indexOf("--title")+1],
+    body:fs.readFileSync(a[a.indexOf("--body-file")+1],"utf8"),url:"https://github.test/acme/demo/issues/"+n}));
   process.stdout.write("https://github.test/acme/demo/issues/"+n+"\\n");
 }
 `;
@@ -57,7 +87,17 @@ async function runFixture(f, request, extraEnv = {}) {
   return JSON.parse(stdout);
 }
 
-test("partial delivery opens normal PR and residual issues without merge", async () => {
+test("an unavailable or ambiguous initial PR lookup holds partial commits before push", async () => {
+  for (const options of [{ TEST_LOOKUP_FAIL: "1" }, { TEST_AMBIGUOUS: "1" }]) {
+    const f = await fixture("");
+    await writeFile(join(f.state,"pr"),"1");
+    await assert.rejects(runFixture(f, { classification: "partial" }, options));
+    assert.doesNotMatch(await readFile(join(f.state, "git.log"), "utf8"), /"push"/);
+    assert.doesNotMatch(await readFile(join(f.state, "gh.log"), "utf8"), /"pr","(?:create|ready|merge)"/);
+  }
+});
+
+test("partial delivery opens a draft PR and residual issues without merge", async () => {
   const f = await fixture();
   const out = await runFixture(f, { classification:"partial", autoMerge:false, findings:["race condition","port mismatch"] });
   assert.equal(out.ok, true);
@@ -66,8 +106,169 @@ test("partial delivery opens normal PR and residual issues without merge", async
   assert.equal(out.mergeQueued, false);
   const gh = await readFile(join(f.state, "gh.log"), "utf8");
   assert.match(gh, /"pr","create"/);
+  assert.match(gh, /"--draft"/);
   assert.match(gh, /"issue","create"/);
   assert.doesNotMatch(gh, /"pr","merge"/);
+});
+
+test("a publication retry reuses issues recorded before a later operation failed", async () => {
+  const f = await fixture();
+  const request = { classification:"partial", autoMerge:false, findings:["remaining work one", "remaining work two"] };
+  await assert.rejects(runFixture(f, request, { TEST_ISSUE_FAIL_AT:"102" }));
+  const out = await runFixture(f, request);
+  assert.deepEqual(out.issues.map(issue => issue.number), [101,102]);
+  await runFixture(f, request);
+  const calls = (await readFile(join(f.state,"gh.log"),"utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(calls.filter(a => a[0]==="pr" && a[1]==="create").length,1);
+  assert.equal(calls.filter(a => a[0]==="issue" && a[1]==="create").length,3);
+  const journal = JSON.parse(await readFile(join(f.root,"repository_delivery_progress.json"),"utf8"));
+  assert.equal(journal.issues.length,2);
+});
+
+test("a publication retry replaces a closed or unlinked task and never duplicates an unreadable one", async () => {
+  const f = await fixture();
+  const request = { classification:"partial", findings:["still unresolved"] };
+  const initial = await runFixture(f, request);
+  const retry = { ...request, existingDelivery: initial };
+  await assert.rejects(runFixture(f, retry, { TEST_ISSUE_READ_FAIL: "101" }));
+  await assert.rejects(runFixture(f, retry, { TEST_ISSUE_LIST_FAIL: "1" }));
+  assert.equal(await readFile(join(f.state,"issue-n"),"utf8"), "101");
+  const closed = await runFixture(f, retry, { TEST_ISSUE_CLOSED: "101" });
+  assert.deepEqual(closed.issues.map(i => i.number), [102]);
+  const unlinked = await runFixture(f, request, { TEST_ISSUE_UNLINKED: "102" });
+  assert.deepEqual(unlinked.issues.map(i => i.number), [103]);
+  const again = await runFixture(f, request);
+  assert.deepEqual(again.issues, unlinked.issues);
+  const journal = JSON.parse(await readFile(join(f.root,"repository_delivery_progress.json"),"utf8"));
+  assert.deepEqual(journal.issues, again.issues);
+});
+
+test("generic tasks reuse only issues linked to this PR", async () => {
+  const f = await fixture();
+  const title = "Follow-up: verify output";
+  const list = [13,42].map(number => ({ number, title, body:`Created from development-cycle run demo.\nRelated PR: https://github.test/acme/demo/pull/${number}\n` }));
+  const result = await runFixture(f, { classification:"partial", findings:["verify output"] }, { TEST_ISSUES:JSON.stringify(list) });
+  assert.deepEqual(result.issues.map(issue => issue.number), [42]);
+});
+
+test("recovered commits receive the same sensitive-path checks as dirty files", async () => {
+  const f = await fixture("");
+  await assert.rejects(runFixture(f, { classification:"partial", preservedBaseline:"a".repeat(40), findings:[] }, { TEST_COMMITTED_PATHS:"config/credentials.json\n" }), /refusing_sensitive_paths/);
+  assert.equal(await readFile(join(f.state,"gh.log"),"utf8").catch(()=>""), "");
+});
+
+test("a clean merged branch cannot publish a file added and removed between recovered commits", async () => {
+  const f = await fixture("");
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],
+    { cwd: f.repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-b", "feat/recovery");
+  git("commit", "--allow-empty", "-m", "baseline");
+  const baseline = git("rev-parse", "HEAD");
+  git("switch", "-c", "work");
+  await writeFile(join(f.repo, ".env"), "EXAMPLE=fixture\n");
+  await writeFile(join(f.repo, "demo.key"), "test only\n");
+  git("add", ".env", "demo.key");
+  git("commit", "-m", "add temporary file");
+  git("rm", "demo.key");
+  git("mv", ".env", "example.txt");
+  git("commit", "-m", "rename temporary file");
+  git("switch", "feat/recovery");
+  git("merge", "--no-ff", "-m", "recover work", "work");
+  assert.equal(git("diff", "--name-only", baseline), "example.txt");
+  assert.equal(git("status", "--porcelain"), "");
+  await writeFile(join(f.bin, "git"), '#!/bin/sh\nPATH="$FIXTURE_PATH" exec git "$@"\n');
+  await assert.rejects(runFixture(f, { classification: "partial", preservedBaseline: baseline, findings: [] },
+    { FIXTURE_PATH: process.env.PATH, GH_TOKEN: "" }), /refusing_sensitive_paths:\.env,demo\.key/);
+  assert.equal(await readFile(join(f.state, "gh.log"), "utf8").catch(() => ""), "");
+});
+
+const followUp = {
+  targetBranch:"feat/test", targetCommit:"a".repeat(40),
+  targetPullRequest:{ number:42, url:"https://github.test/acme/demo/pull/42" },
+  classification:"success", autoMerge:true,
+};
+
+test("a validated continuation marks its draft ready before queuing merge", async () => {
+  const f = await fixture("");
+  await writeFile(join(f.state,"pr"),"1");
+  const result = await runFixture(f, followUp, { TEST_PR_DRAFT:"1" });
+  assert.equal(result.pullRequest.isDraft, false);
+  const calls = (await readFile(join(f.state,"gh.log"),"utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(calls.find(a => a[0]==="pr" && a[1]==="view")[2], "42");
+  const ready = calls.findIndex(a => a[0]==="pr" && a[1]==="ready" && !a.includes("--undo"));
+  const merge = calls.findIndex(a => a[0]==="pr" && a[1]==="merge" && a.includes("--auto"));
+  assert.ok(ready >= 0 && merge > ready);
+  assert.equal(calls[merge].at(-2), "--match-head-commit");
+  assert.equal(calls[merge].at(-1), "abc123def456");
+});
+
+test("a completed continuation replaces the draft summary once and keeps maintainer notes", async () => {
+  const f = await fixture("");
+  const partial = await runFixture(f, { classification: "partial", runId: "first", sourcePhase: "final_revised", findings: ["Review project tests"] });
+  const path = join(f.state, "body");
+  const original = await readFile(path, "utf8");
+  assert.match(original, /Classification: partial/);
+  const note = "## Maintainer notes\n\nPreserve the examples in this guide.";
+  await writeFile(path, original + "\n\n" + note);
+  const success = { ...followUp, autoMerge: false, runId: "second", sourcePhase: "final_validated", closesIssues: [partial.issues[0].number] };
+  await runFixture(f, success);
+  const completed = await readFile(path, "utf8");
+  assert.match(completed, /Classification: success/);
+  assert.doesNotMatch(completed, /Classification: partial|This draft preserves/);
+  assert.ok(completed.includes(note));
+  assert.match(completed, /Closes #101/);
+  await runFixture(f, success);
+  assert.equal(await readFile(path, "utf8"), completed);
+});
+
+test("readiness must be observable on the same head before publishing a completed continuation", async () => {
+  const f = await fixture("");
+  await writeFile(join(f.state,"pr"),"1");
+  await assert.rejects(runFixture(f, followUp, { TEST_PR_DRAFT:"1", TEST_SKIP_TRANSITION:"1" }), /readiness_not_confirmed/);
+  assert.doesNotMatch(await readFile(join(f.state, "gh.log"), "utf8"), /"pr","merge"/);
+});
+
+test("a continued partial delivery confirms draft state before updating the branch", async () => {
+  const f = await fixture("");
+  await writeFile(join(f.state,"pr"),"1");
+  const partial = { ...followUp, classification: "partial", autoMerge: false };
+  await assert.rejects(runFixture(f, partial, { TEST_SKIP_TRANSITION:"1" }), /partial_pull_request_not_draft/);
+  assert.doesNotMatch(await readFile(join(f.state, "git.log"), "utf8"), /"push"/);
+  const result = await runFixture(f, partial);
+  assert.equal(result.pullRequest.isDraft, true);
+});
+
+test("a follow-up refuses a different PR, branch, repository, base, state or revision before push", async () => {
+  for (const change of [{ number:99 }, { headRefName:"renamed" }, { url:"https://github.test/other/demo/pull/42" },
+    { isCrossRepository:true }, { baseRefName:"release" }, { state:"CLOSED" }, { headRefOid:"b".repeat(40) }]) {
+    const f = await fixture("");
+    await writeFile(join(f.state,"pr"),"1");
+    await assert.rejects(runFixture(f, followUp, { TEST_BEFORE_PUSH:JSON.stringify(change) }), /followup_pull_request_/);
+    assert.doesNotMatch(await readFile(join(f.state, "git.log"), "utf8"), /"push"/);
+  }
+});
+
+test("a PR changed after push cannot be replaced, marked ready or merged", async () => {
+  const f = await fixture("");
+  await writeFile(join(f.state,"pr"),"1");
+  await assert.rejects(runFixture(f, followUp, { TEST_AFTER_PUSH:'{"state":"CLOSED"}' }), /followup_pull_request_not_open/);
+  assert.match(await readFile(join(f.state,"git.log"),"utf8"), /"push"/);
+  assert.doesNotMatch(await readFile(join(f.state,"gh.log"),"utf8"), /"pr","(?:create|ready|merge)"/);
+});
+
+test("long findings with the same title prefix remain distinct issues", async () => {
+  const f = await fixture();
+  const prefix = "Complete the remaining acceptance check ".repeat(5);
+  const out = await runFixture(f, { classification:"partial", findings:[prefix+"one",prefix+"two"] });
+  assert.equal(new Set(out.issues.map(issue => issue.number)).size,2);
+  assert.equal(new Set(out.issues.map(issue => issue.title)).size,2);
+});
+
+test("partial publication disables any previously queued auto-merge", async () => {
+  const f = await fixture(""); await writeFile(join(f.state,"pr"),"1");
+  await runFixture(f, { classification:"partial", autoMerge:true }, { TEST_PR_AUTO_MERGE:"1" });
+  const calls = (await readFile(join(f.state,"gh.log"),"utf8")).trim().split("\n").map(JSON.parse);
+  assert.deepEqual(calls.filter(a => a[0]==="pr"&&a[1]==="merge"), [["pr","merge","42","--disable-auto"]]);
 });
 
 test("successful delivery queues GitHub auto-merge without local branch deletion", async () => {
@@ -150,6 +351,7 @@ test("status operation is read-only and reports pending PR", async () => {
   await writeFile(join(f.state, "pr"), "1");
   const existingDelivery = {
     branch: "feat/test",
+    baseBranch: "main",
     commit: "abc123def456",
     pullRequest: { number: 42, url: "https://github.test/acme/demo/pull/42", state: "OPEN" },
     issues: [],
@@ -158,6 +360,7 @@ test("status operation is read-only and reports pending PR", async () => {
   const out = await runFixture(f, { operation:"status", classification:"success", autoMerge:true, existingDelivery });
   assert.equal(out.ok, true);
   assert.equal(out.operation, "status");
+  assert.equal(out.baseBranch, existingDelivery.baseBranch);
   assert.equal(out.merged, false);
   assert.equal(out.mergeQueued, true);
   const git = await readFile(join(f.state, "git.log"), "utf8").catch(() => "");
@@ -172,6 +375,7 @@ test("status operation reports completed merge", async () => {
   await writeFile(join(f.state, "pr"), "1");
   const existingDelivery = {
     branch: "feat/test",
+    baseBranch: "main",
     commit: "abc123def456",
     pullRequest: { number: 42, url: "https://github.test/acme/demo/pull/42", state: "OPEN" },
     issues: [],

@@ -231,18 +231,32 @@ async function projectCycle(params: CycleParameters | null | undefined): Promise
   if (action !== "status" && params[lifecycleLockHeld] !== true) {
     await mkdir(dir, { recursive: true });
     let lifecycleLock: Awaited<ReturnType<typeof acquireLock>>;
+    let sourceLock: Awaited<ReturnType<typeof acquireLock>> | undefined;
     try {
+      // Manual continuations with different destination IDs compete for the
+      // same source budget and branch. Reconcile already owns the source lock.
+      if (action === "start_followup" && params.fromRunId && !params[followUpOnlyIfSourceIsLatest]) {
+        const sourceId = cleanId(params.fromRunId, "");
+        if (!sourceId) return { ok: false, project, runId: null, error: "fromRunId_required" };
+        const source = cycleDir(rawProject, sourceId);
+        if (source !== dir) {
+          const phase = (await loadJson(join(source, "status.json"))).phase;
+          if (phase !== "closed_partial") return { ok: false, project, runId: null, error: "followup_source_not_closed_partial", phase: phase || null };
+          sourceLock = await acquireLock(join(source, ".lifecycle-action.lock"), lifecycleLockTimeoutMs);
+        }
+      }
       lifecycleLock = await acquireLock(join(dir, ".lifecycle-action.lock"), lifecycleLockTimeoutMs);
     } catch (err: any) {
+      await sourceLock?.release();
       return { ok: false, error: "lifecycle_action_busy", project, runId, dir, action, detail: String(err?.message || err) };
     }
     try {
-      if (!(await lifecycleLock.isHeld())) {
+      if (!(await lifecycleLock.isHeld()) || (sourceLock && !(await sourceLock.isHeld()))) {
         return { ok: false, error: "lifecycle_action_lock_lost", project, runId, dir, action };
       }
       return await projectCycle({ ...params, project: rawProject, [resolvedCycleDir]: dir, [lifecycleLockHeld]: true });
     } finally {
-      await lifecycleLock.release();
+      try { await lifecycleLock.release(); } finally { await sourceLock?.release(); }
     }
   }
   const status = await loadJson(join(dir, "status.json"));

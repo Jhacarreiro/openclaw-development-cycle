@@ -602,3 +602,23 @@ for (const kind of ["absent path", "missing report", "legacy findings", "partial
     assert.equal(restored.status.phase, "closed_partial");
   });
 }
+
+test("two requests to continue one preserved draft can launch only one implementation", async t => {
+  const ctx = await setup(t, "one-continuation", process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN);
+  await useDraftAdapter(ctx);
+  await preservedAttempt(ctx);
+  await stoppedState(ctx);
+  const partial = await reconcile(ctx);
+  assert.equal(partial.status.phase, "closed_partial");
+  assert.equal(partial.automaticFollowUp, null);
+  const attempts = await Promise.all(["first", "second"].map(async runId =>
+    detailsOf(await ctx.tool.execute(runId, { action: "start_followup", project: ctx.project, fromRunId: ctx.runId, runId }))));
+  assert.equal(attempts.filter(result => result.ok).length, 1);
+  const accepted = attempts.find(result => result.ok);
+  const refused = attempts.find(result => !result.ok);
+  assert.equal(refused.error, "followup_already_started");
+  assert.equal(refused.followUpRunId, accepted.runId);
+  const source = detailsOf(await ctx.tool.execute("read-source", { action: "status", project: ctx.project, runId: ctx.runId }));
+  assert.equal(source.status.followUpRunId, accepted.runId);
+  assert.equal(accepted.followUp.commit, partial.status.repositoryDelivery.commit);
+});

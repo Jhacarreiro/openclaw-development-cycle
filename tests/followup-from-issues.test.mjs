@@ -63,7 +63,7 @@ test("A partial delivery whose review did not converge starts a follow-up run on
     "const head = String(execFileSync('git', ['rev-parse', 'HEAD'])).trim();",
     "if (req.operation === 'issues') {",
     "  process.stdout.write(JSON.stringify({ ok: true, operation: 'issues',",
-    "    pullRequest: { number: 7, url: 'https://example.invalid/pull/7', state: 'OPEN', headRefName: String(execFileSync('git', ['branch', '--show-current'])).trim(), headRefOid: head },",
+    "    pullRequest: { number: 7, url: 'https://example.invalid/pull/7', state: 'OPEN', headRefOid: head },",
     "    issues: [",
     "      { number: 11, state: 'OPEN', url: 'https://example.invalid/issues/11', title: 'Follow-up: Publish never checks the hash-bound approval (src/workflow.ts:370)', body: 'Created from development-cycle run x.\\n\\nFinding:\\nPublish never checks the hash-bound approval (src/workflow.ts:370): Compare the approval hash before posting.\\n\\nAcceptance criteria:\\n- Resolve it.' },",
     "      { number: 12, state: 'CLOSED', url: 'https://example.invalid/issues/12', title: 'Follow-up: Database files are created without O_NOFOLLOW (src/db.ts:12)', body: '' },",
@@ -189,11 +189,13 @@ test("continuation binds the delivered commit and PR identity before scheduling 
   assert.equal(accepted.ok, true);
   assert.equal(accepted.followUp.baseBranch, "release");
   assert.equal(accepted.followUp.commit, commit);
-  for (const change of [{ number: 8 }, { headRefName: "other" }, { baseRefName: "main" },
+  for (const change of [{ number: 8 }, { headRefName: "other" }, { headRefName: null }, { baseRefName: "main" },
     { url: "https://example.invalid/elsewhere/pull/7" }, { isCrossRepository: true }]) {
     live = { ...original, ...change };
     assert.equal((await attempt()).error, "followup_pull_request_mismatch");
   }
+  live = { ...pullRequest, state: "OPEN", headRefOid: commit };
+  assert.equal((await attempt()).followUp.baseBranch, "release");
   delete delivery.baseBranch;
   live = { ...original, baseRefName: "main" };
   assert.equal((await attempt()).error, "followup_pull_request_mismatch");

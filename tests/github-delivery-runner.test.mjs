@@ -87,6 +87,18 @@ async function runFixture(f, request, extraEnv = {}) {
   return JSON.parse(stdout);
 }
 
+test("the bundled GitHub issue lookup requires full branch identity even when a custom adapter may omit it", async () => {
+  const f = await fixture("");
+  await writeFile(join(f.state, "pr"), "1");
+  const lookup = { operation: "issues", pullRequest: 42, issueNumbers: [] };
+  const state = await runFixture(f, lookup);
+  assert.equal(state.pullRequest.headRefName, "feat/test");
+  assert.equal(state.pullRequest.baseRefName, "main");
+  for (const fields of [{ number: 7 }, { headRefName: null }, { baseRefName: "" }, { isCrossRepository: null }]) {
+    await assert.rejects(runFixture(f, lookup, { TEST_BEFORE_PUSH: JSON.stringify(fields) }), /delivery_pull_request_identity_incomplete/);
+  }
+});
+
 test("an unavailable or ambiguous initial PR lookup holds partial commits before push", async () => {
   for (const options of [{ TEST_LOOKUP_FAIL: "1" }, { TEST_AMBIGUOUS: "1" }]) {
     const f = await fixture("");

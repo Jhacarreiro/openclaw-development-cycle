@@ -198,7 +198,7 @@ export function createFactory(deps: FactoryDeps) {
       const { id, digest, raw } = await stageReceipt(dir, state, contract, "evaluating", pinned.realPath, [
         "--prepared", prepared.dir, "--digest", state.preparation!.digest, "--base", contract.base, "--head", snapshot.head,
       ]);
-      const summary = verifyEvaluation(JSON.parse(raw), prepared.record, state.preparation!.digest, snapshot);
+      const summary = verifyEvaluation(JSON.parse(raw), prepared.record, state.preparation!.digest, snapshot, contract.criteria);
       await readPreparation(cycleRoot, state, contract);
       const after = await inspectFactoryCheckout(status, contract, pinned.procPath, deps);
       if (after.fingerprint !== snapshot.fingerprint) throw new Error("validation_evidence_stale");

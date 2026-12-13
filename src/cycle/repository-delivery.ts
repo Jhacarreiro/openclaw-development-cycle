@@ -200,7 +200,9 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       } else if (status.factory.revisionHash) {
         raw.push("Apply the requested final review changes within the approved scope and rerun acceptance.");
       } else if (status.factory.evaluation?.summary?.passed === false) {
-        raw.push("Review the implementation against the approved specification and visible scenarios. Run the independent evaluation again after correction.");
+        const ids = status.factory.evaluation.summary.failedCriterionIds;
+        const focus = ids?.length ? `Correct the behavior specified by ${ids.join(", ")}. ` : "";
+        raw.push(`${focus}Review the implementation against the approved specification and visible scenarios. Run the independent evaluation again after correction.`);
       } else if (!raw.length && status.externalValidationDecision === "revise") {
         raw.push("Resolve the failing project checks and repeat the approved validation on the updated branch.");
       } else if (!raw.length && status.councilDecision === "revise") {

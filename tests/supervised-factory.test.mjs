@@ -163,6 +163,7 @@ test("functional approval starts one supervised implementation and withholds pri
   assert.equal((await ctx.invoke("finalize_delivery")).ok, false);
   const evaluation = success(await ctx.invoke("evaluate_factory"));
   assert.equal(evaluation.summary.passed, true);
+  assert.equal(Object.hasOwn(evaluation.summary, "failedCriterionIds"), false);
   assert.equal(evaluation.status.factory.evaluation.councilRequired, false);
   assert.equal(evaluation.status.factory.evaluation.automatic, true);
   assert.doesNotMatch(JSON.stringify(evaluation), /secret-canary/);
@@ -281,6 +282,7 @@ test("one failed holdout forces revision even with a passing composite and no le
   assert.equal(result.summary.score, 0.9375);
   assert.equal(result.summary.verdict, "PASS");
   assert.equal(result.summary.holdoutRate, 0.75);
+  assert.deepEqual(result.summary.failedCriterionIds, ["AC-2"]);
   assert.equal(result.phase, "final_revised");
   recordPackageResult(t, { scenario: "failed holdout", score: result.summary.score, holdoutRate: result.summary.holdoutRate, phase: result.phase });
   assert.equal(result.status.factory.decision, "revise");
@@ -491,6 +493,31 @@ test("council receives the cumulative committed diff and its revise verdict cann
 
 const auto = { autoRunFinalValidation: true, autoRunCouncilReview: true, autoFinalizeDelivery: true };
 
+test("unapproved evidence cannot name a correction task", async t => {
+  const ctx = await setup(t, {}, { fail: true, criterion: "[INVENTED]" }, { delivery: true });
+  success(await ctx.record());
+  await ctx.deliver();
+  const result = await ctx.reconcile(auto);
+  assert.equal(result.automaticFollowUp.ok, true);
+  const [draft] = (await text(join(ctx.octopusRoot, "operations.jsonl"))).trim().split("\n").map(JSON.parse);
+  assert.match(draft.findings.join(" "), /Review the implementation/);
+  assert.doesNotMatch(JSON.stringify(draft), /INVENTED|secret-canary/);
+});
+
+test("a failed holdout points the next attempt to an approved behavior without revealing the case", async t => {
+  const ctx = await setup(t, {}, { fail: true }, { delivery: true });
+  success(await ctx.record());
+  await ctx.deliver();
+  const result = await ctx.reconcile(auto);
+  const [draft] = (await text(join(ctx.octopusRoot, "operations.jsonl"))).trim().split("\n").map(JSON.parse);
+  assert.match(draft.findings.join(" "), /behavior specified by AC-2/);
+  assert.doesNotMatch(draft.findings.join(" "), /AC-1|secret-canary/);
+  const prompt = await text((await json(result.automaticFollowUp.directImplementationStatus)).promptPath);
+  assert.match(prompt, /behavior specified by AC-2.*Review the implementation against the approved specification/);
+  assert.match(prompt, /\[AC-2\] SHOULD use a short message/);
+  assert.doesNotMatch(prompt, /secret-canary/);
+});
+
 test("automatic correction reuses the specification, scenario split, PR and original base across attempts", async t => {
   const ctx = await setup(t, {}, {}, { delivery: true });
   const base = git(ctx.projectRoot, "rev-parse", "HEAD");
@@ -505,7 +532,7 @@ test("automatic correction reuses the specification, scenario split, PR and orig
   assert.deepEqual(next.followUp.issues.map(i => i.number), [4]);
   const second = await ctx.deliver({ launched: next, source: first.output });
   const prompt = await text(second.session.promptPath);
-  assert.match(prompt, /Finish greeting/);
+  assert.match(prompt, /Resolve the unmet acceptance criterion AC-1/);
   assert.match(prompt, /Personal greeting/);
   assert.doesNotMatch(prompt, /Completed task|secret-canary/);
   const result = await ctx.reconcile({ ...auto, runId: next.runId });

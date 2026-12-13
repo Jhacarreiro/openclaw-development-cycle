@@ -23,7 +23,7 @@ if (req.operation === "issues" || req.operation === "status") {
   const pullRequest = { number: 42, url: "https://example.invalid/pull/42", headRefOid: commit, headRefName: branch,
     baseRefName: "main", state: "OPEN", isDraft: req.draft, isCrossRepository: false };
   const issues = req.draft ? [
-    { number: 4, title: "Finish greeting", url: "https://example.invalid/issues/4", state: "OPEN" },
+    { number: 4, title: "Finish greeting", body: req.findings.map(f => `\nFinding:\n${f}\n\nAcceptance criteria:\n`).join(""), url: "https://example.invalid/issues/4", state: "OPEN" },
     { number: 5, title: "Completed task", url: "https://example.invalid/issues/5", state: "CLOSED" },
   ] : [];
   const result = JSON.stringify({ ok: true, commit, branch, baseBranch: req.baseBranch, pullRequest, issues });

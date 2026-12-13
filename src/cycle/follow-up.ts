@@ -16,6 +16,22 @@ export interface FollowUpDeps {
   readRepositoryFollowUps: ReturnType<typeof createRepositoryDelivery>["readRepositoryFollowUps"];
 }
 
+export function shouldAutoContinuePartialDelivery(status: any) {
+  // There is no remote PR to continue after a local-only close.
+  if (status?.repositoryDelivery?.localOnly === true) return false;
+  if (status?.failureHumanRequired === true || status?.pendingDecision?.status === "pending") return false;
+  if (status?.outputRecovery?.reviewVerification === "incomplete" || status?.verificationRecheckedAt) return false;
+  // A manual cancellation stays cancelled. An explicit start_followup can
+  // continue its PR once the operator resolves the reason for stopping.
+  if (status?.outputRecovery?.sourcePhase === "stopped" || status?.repositoryDeliverySourcePhase === "stopped") return false;
+  // Non-convergence already has an explicit bounded follow-up policy. Its
+  // prohibition on re-running the failed attempt does not prohibit that path.
+  if (status?.failureClass === "review_non_convergence") return true;
+  if (status?.failureSafeToAutoRetry === false) return false;
+  return status?.outputRecovery?.ok === true
+    && ["implementation_failed", "corrections_failed"].includes(String(status.outputRecovery.sourcePhase || ""));
+}
+
 // The plan a follow-up run executes: the open issues a partial delivery left,
 // on top of the code that delivery already holds. The original plan travels
 // along as fenced context so its own headings and paths stay out of this plan.
@@ -26,6 +42,7 @@ export function buildFollowUpPlan(input: {
   projectRoot: string;
   projectWikiPath: string;
   issues: Array<{ number: number; title: string; body: string; url: string }>;
+  verificationTasks?: string[];
   originalPlan: string;
 }) {
   const tasks = input.issues.map((issue, index) => {
@@ -36,11 +53,17 @@ export function buildFollowUpPlan(input: {
   return [
     `# Follow-up plan for ${input.sourceRunId}`,
     "",
-    `The previous run's review stopped before it converged. Its work is delivered on ${input.pullRequestUrl} (branch \`${input.branch}\`), and projectRoot is a checkout of that branch. Keep that work; resolve only the open issues below.`,
+    `The previous run left a partial delivery on ${input.pullRequestUrl} (branch \`${input.branch}\`), and projectRoot is a checkout of that branch. Inspect and retain its completed work; resolve the open issues below, including any acceptance criteria they identify as unfinished.`,
     "",
     "## Ordered implementation tasks",
     "",
     ...tasks,
+    ...(input.verificationTasks || []).map((task, i) => `${tasks.length + i + 1}. ${task}`),
+    ...(input.verificationTasks?.length ? ["Check these findings against the preserved branch first. Keep existing fixes and address only the items still outstanding."] : []),
+    "",
+    "## Remaining issue details and acceptance criteria",
+    "",
+    ...input.issues.map((issue) => `### Issue #${issue.number}\n\n\`\`\`\`text\n${String(issue.body || issue.title).trim()}\n\`\`\`\`\n`),
     "",
     "## Validation checks",
     "",
@@ -50,7 +73,7 @@ export function buildFollowUpPlan(input: {
     "## Stop conditions",
     "",
     "- Stop and report before risky, destructive or protected changes, or when an issue needs a product decision the original plan does not settle.",
-    "- Do not redo or restructure work the original plan already delivered.",
+    "- Keep working implementations; do not repeat completed tasks or assume unchecked acceptance criteria are complete.",
     "",
     "## Expected artifacts",
     "",
@@ -61,7 +84,7 @@ export function buildFollowUpPlan(input: {
     `- projectRoot: ${input.projectRoot}`,
     `- projectWikiPath: ${input.projectWikiPath}`,
     "",
-    "## Original approved plan (context, already implemented on this branch)",
+    "## Original approved plan (acceptance context; completion must be checked)",
     "",
     "````markdown",
     String(input.originalPlan || "").trim(),
@@ -84,6 +107,9 @@ export function createFollowUp(deps: FollowUpDeps) {
     // One follow-up per source: a retried or repeated request gets the linked
     // run instead of a second one working the same checkout and PR branch.
     if (source?.followUpRunId) return { ok: false as const, error: "followup_already_started", followUpRunId: source.followUpRunId };
+    if (source?.outputRecovery?.reviewVerification === "incomplete") {
+      return { ok: false as const, error: "followup_verification_incomplete" };
+    }
     const delivery: any = source?.repositoryDelivery || {};
     const pullRequestNumber = Number(delivery?.pullRequest?.number || 0);
     const branch = String(delivery?.branch || "");
@@ -91,8 +117,15 @@ export function createFollowUp(deps: FollowUpDeps) {
     // as well as the ones its own delivery opened.
     const issueNumbers = [...new Set([...(source?.followUp?.issues || []), ...(delivery?.issues || [])]
       .map((issue: any) => Number(issue?.number)).filter((n: number) => Number.isInteger(n) && n > 0))];
-    if (!delivery?.ok || !pullRequestNumber || !branch) return { ok: false as const, error: "followup_source_has_no_delivery_pull_request" };
-    if (!issueNumbers.length) return { ok: false as const, error: "followup_source_has_no_issues" };
+    if (!delivery?.ok || !pullRequestNumber || !delivery.pullRequest.url || !branch || !delivery.baseBranch || !delivery.commit) return { ok: false as const, error: "followup_source_has_no_delivery_pull_request" };
+    // A recheck can produce a task after the draft's issues were created.
+    // Later attempts start with the original plan, so keep these tasks in the
+    // lineage even when a follow-up stops and all generic issues have closed.
+    const verificationTasks = [...new Set<string>([
+      ...(Array.isArray(source.followUp?.verificationTasks) ? source.followUp.verificationTasks : []),
+      ...(source.verificationRecheckedAt && Array.isArray(source.verificationTasks) ? source.verificationTasks : []),
+    ])];
+    if (!issueNumbers.length && !verificationTasks.length) return { ok: false as const, error: "followup_source_has_no_issues" };
     const generation = Number(source?.followUp?.generation || 0) + 1;
     if (generation > repositoryDeliveryConfig.followUpMaxGenerations) {
       return { ok: false as const, error: "followup_generation_limit", generation, limit: repositoryDeliveryConfig.followUpMaxGenerations };
@@ -110,25 +143,33 @@ export function createFollowUp(deps: FollowUpDeps) {
     const clean = await execGit(["status", "--porcelain"], projectRoot);
     if (!head.ok || !clean.ok) return { ok: false as const, error: "followup_delivered_checkout_unreadable" };
     if (clean.stdout.trim()) return { ok: false as const, error: "followup_delivered_checkout_dirty" };
+    if (head.stdout.trim() !== delivery.commit) {
+      return { ok: false as const, error: "followup_delivered_checkout_moved" };
+    }
 
     const state = await readRepositoryFollowUps(newDir, projectRoot, issueNumbers, pullRequestNumber);
     if (!state?.ok) return { ok: false as const, error: "followup_issue_lookup_failed", detail: state?.error || null };
     const pullRequest = state.pullRequest || {};
     if (pullRequest.state !== "OPEN") return { ok: false as const, error: "followup_pull_request_not_open", pullRequest };
+    if (pullRequest.number !== pullRequestNumber || pullRequest.url !== delivery.pullRequest.url ||
+        pullRequest.headRefName !== branch || pullRequest.baseRefName !== delivery.baseBranch || pullRequest.isCrossRepository !== false) {
+      return { ok: false as const, error: "followup_pull_request_mismatch", pullRequest };
+    }
     if (String(pullRequest.headRefOid || "") !== head.stdout.trim()) {
       return { ok: false as const, error: "followup_pull_request_moved", expected: head.stdout.trim(), actual: pullRequest.headRefOid || null };
     }
     const issues = (state.issues || []).filter((issue: any) => String(issue?.state || "").toUpperCase() === "OPEN");
-    if (!issues.length) return { ok: false as const, error: "followup_no_open_issues" };
+    if (!issues.length && !verificationTasks.length) return { ok: false as const, error: "followup_no_open_issues" };
 
     const originalPlan = await readTextIfExists(String(source?.followUp?.originalPlan || source?.plan || join(sourceDir, "implementation_plan.md")));
     const planText = buildFollowUpPlan({
       sourceRunId,
-      pullRequestUrl: String(pullRequest.url || delivery.pullRequest.url || ""),
+      pullRequestUrl: pullRequest.url,
       branch,
       projectRoot,
       projectWikiPath: String(source?.projectWikiPath || ""),
       issues,
+      verificationTasks,
       originalPlan,
     });
     return {
@@ -143,8 +184,10 @@ export function createFollowUp(deps: FollowUpDeps) {
         rootRunId: String(source?.followUp?.rootRunId || sourceRunId),
         generation,
         branch,
+        baseBranch: delivery.baseBranch,
         commit: head.stdout.trim(),
-        pullRequest: { number: pullRequestNumber, url: String(pullRequest.url || "") },
+        pullRequest: { number: pullRequestNumber, url: pullRequest.url },
+        ...(verificationTasks.length ? { verificationTasks } : {}),
         issues: issues.map((issue: any) => ({ number: issue.number, title: issue.title, url: issue.url })),
         originalPlan: String(source?.followUp?.originalPlan || source?.plan || join(sourceDir, "implementation_plan.md")),
       },

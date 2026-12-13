@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -32,7 +32,7 @@ function planText(projectRoot, wikiPath) {
   ].join("\n");
 }
 
-async function setup(t, label) {
+async function setup(t, label, adapter = "octopus") {
   const root = join(tmpdir(), `development-cycle-octopus-failure-${label}-${process.pid}-${Date.now()}`);
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -64,7 +64,14 @@ async function setup(t, label) {
   ].join("\n"));
   await writeFile(deliveryCommand, `#!/bin/sh\ncp "$1" "${deliveryMarker}"\nprintf '%s\\n' '{"ok":true,"merged":false,"url":"https://example.invalid/pr/1"}'\n`, { mode: 0o755 });
 
+  const command = join(root, "implementation.sh");
+  if (adapter === "command") {
+    await git(checkout, "switch", "-c", "feat/delivery");
+    await writeFile(command, '#!/bin/sh\necho "work in progress" > partial.txt\nexit 8\n', { mode: 0o755 });
+  }
   Object.assign(process.env, {
+    DEVELOPMENT_CYCLE_IMPLEMENTATION_COMMAND: command,
+    DEVELOPMENT_CYCLE_IMPLEMENTATION_ADAPTER: adapter,
     HOME: home,
     DEVELOPMENT_CYCLE_STATE_ROOT: join(root, "state"),
     DEVELOPMENT_CYCLE_PROJECT_DOCS_ROOT: join(root, "docs"),
@@ -78,13 +85,13 @@ async function setup(t, label) {
     DEVELOPMENT_CYCLE_RUNNER_SUPERVISOR_SOCKET: join(root, "runner-supervisor.sock"),
   });
 
-  const { default: plugin } = await import(`../dist/index.js?octopus-failure-delivery=${label}-${Date.now()}-${Math.random()}`);
+  const { default: plugin } = await import(`${process.env.DEVELOPMENT_CYCLE_TEST_PLUGIN || "../dist/index.js"}?octopus-failure-delivery=${label}-${Date.now()}-${Math.random()}`);
   let tool;
   plugin.register({ pluginConfig: {}, registerTool(v) { tool = v; } });
   const params = { project, runId, projectRoot: checkout, projectWikiPath };
   detailsOf(await tool.execute(`request-${label}`, { action: "request_plan", ...params }, undefined, undefined));
   detailsOf(await tool.execute(`record-${label}`, { action: "record_plan", ...params, planText: planText(checkout, projectWikiPath) }, undefined, undefined));
-  const launched = detailsOf(await tool.execute(`launch-${label}`, { action: "start_implementation", ...params, implementationAdapter: "octopus" }, undefined, undefined));
+  const launched = detailsOf(await tool.execute(`launch-${label}`, { action: "start_implementation", ...params, implementationAdapter: adapter }, undefined, undefined));
   assert.equal(launched.ok, true, JSON.stringify(launched));
   return { root, home, checkout, project, runId, projectWikiPath, tool, params, launched, deliveryMarker };
 }
@@ -120,4 +127,356 @@ test("failed Octopus attempt without output suppresses automatic repository deli
   assert.equal(request.sourceProjectRoot, ctx.checkout);
   assert.equal(request.outputPath, null);
   assert.equal(request.classification, "invalid");
+});
+
+async function preservedAttempt(ctx, { attemptId = ctx.launched.implementationAttemptId, pristine = false, foreign = false, reviewVerification = "unknown" } = {}) {
+  const outputPath = join(ctx.home, ".claude-octopus", "worktrees", "tangle", attemptId, "integration");
+  const runBranch = `octopus/run/${attemptId}/integration`;
+  const baseline = await git(ctx.checkout, "rev-parse", "HEAD");
+  await mkdir(join(outputPath, ".."), { recursive:true });
+  if (foreign) {
+    await git(ctx.checkout, "clone", "--quiet", ctx.checkout, outputPath);
+    await git(outputPath, "checkout", "-b", runBranch);
+  } else await git(ctx.checkout, "worktree", "add", "-b", runBranch, outputPath);
+  if (!pristine) await writeFile(join(outputPath, "partial.txt"), "preserve completed work\n");
+  const results = join(ctx.home, ".claude-octopus", "results");
+  await mkdir(results, { recursive:true });
+  await writeFile(join(results, `.tangle-${attemptId}-git.json`), JSON.stringify({ sourceRepository:ctx.checkout, sourceCommit:baseline, runWorktree:outputPath, runBranch, reviewVerification }));
+  return { outputPath, baseline };
+}
+
+async function stoppedState(ctx, patch = {}) {
+  await forceNonZero(ctx.launched);
+  const before = detailsOf(await ctx.tool.execute("read-state", { action:"status", ...ctx.params }, undefined, undefined));
+  const path = join(before.dir, "status.json");
+  await writeFile(path, JSON.stringify({ ...before.status, phase:"stopped", exitCode:143, outputPath:null, ...patch }));
+}
+
+async function reconcile(ctx) {
+  return detailsOf(await ctx.tool.execute("recover", { action:"reconcile", ...ctx.params, notifyMain:false, autoStopStalled:false, autoRunFinalValidation:false, autoRunCouncilReview:false }, undefined, undefined));
+}
+
+test("a stopped attempt recovers dirty work and publishes a partial draft without restarting", async t => {
+  const ctx = await setup(t, "stopped-progress");
+  const { outputPath, baseline } = await preservedAttempt(ctx);
+  await stoppedState(ctx, { validationEvidence:{ old:true } });
+  const out = await reconcile(ctx);
+  assert.equal(out.status.phase, "closed_partial");
+  assert.equal(out.status.outputRecovery.sourcePhase, "stopped");
+  assert.equal(out.status.outputPath, outputPath);
+  assert.equal(out.status.validationEvidence, null);
+  assert.equal(out.automaticFollowUp, null);
+  const request = JSON.parse(await readFile(ctx.deliveryMarker, "utf8"));
+  assert.equal(request.draft, true); assert.equal(request.autoMerge, false);
+  assert.equal(request.preservedBaseline, baseline);
+  assert.equal(request.findings.length, 3);
+  assert.match(request.findings.join("\n"), /acceptance criterion/);
+  assert.equal(await readFile(join(outputPath,"partial.txt"),"utf8"), "preserve completed work\n");
+});
+
+test("an unchanged attempt stays pristine even when the canonical checkout advances", async t => {
+  const ctx = await setup(t, "pristine-manifest");
+  await preservedAttempt(ctx, { pristine:true });
+  await writeFile(join(ctx.checkout,"source-update.txt"),"unrelated source update\n");
+  await git(ctx.checkout,"add","source-update.txt"); await git(ctx.checkout,"commit","-m","source update");
+  await stoppedState(ctx);
+  const out = await reconcile(ctx);
+  assert.equal(out.status.outputRecovery.error, "octopus_output_pristine");
+  assert.equal(out.status.outputPath, null);
+  await assert.rejects(access(ctx.deliveryMarker));
+});
+
+test("committed work is inventoried relative to the captured baseline", async t => {
+  const ctx = await setup(t, "committed-progress");
+  const { outputPath, baseline } = await preservedAttempt(ctx);
+  await git(outputPath,"add","partial.txt"); await git(outputPath,"commit","-m","preserved progress");
+  await stoppedState(ctx);
+  const out = await reconcile(ctx);
+  assert.equal(out.status.outputRecovery.committedProgress, true);
+  assert.equal(out.status.outputRecovery.dirtyProgress, false);
+  assert.equal(out.status.outputRecovery.baseline, baseline);
+  assert.equal(out.status.phase, "closed_partial");
+});
+
+test("a similarly named branch in another repository cannot replace the linked worktree", async t => {
+  const ctx = await setup(t, "foreign-progress");
+  await preservedAttempt(ctx, { foreign:true });
+  await stoppedState(ctx);
+  const out = await reconcile(ctx);
+  assert.equal(out.status.outputRecovery.error, "octopus_output_repository_mismatch");
+  await assert.rejects(access(ctx.deliveryMarker));
+});
+
+test("recovery uses the current corrections attempt after a stop", async t => {
+  const ctx = await setup(t, "corrections-stop");
+  await preservedAttempt(ctx);
+  const latest = await preservedAttempt(ctx, { attemptId:"corrections-current" });
+  await stoppedState(ctx, { correctionsAttemptId:"corrections-current" });
+  const out = await reconcile(ctx);
+  assert.equal(out.status.outputPath, latest.outputPath);
+  assert.equal(out.status.outputRecovery.attemptId, "corrections-current");
+});
+
+test("incomplete verification opens validation work instead of candidate-defect issues", async t => {
+  const ctx = await setup(t, "unverified-progress");
+  await preservedAttempt(ctx, { reviewVerification:"incomplete" });
+  await stoppedState(ctx, { councilReviewFindings:["Speculative defect"], reviewNonConvergence:{ ok:true, remaining:[{ title:"Unverified candidate" }] } });
+  const out = await reconcile(ctx);
+  const request = JSON.parse(await readFile(ctx.deliveryMarker,"utf8"));
+  assert.equal(out.status.failureClass,"review_infrastructure_failed");
+  assert.equal(request.findings.length,3);
+  assert.match(request.findings.join("\n"),/Complete independent review/);
+  assert.doesNotMatch(request.findings.join("\n"),/Speculative defect|Unverified candidate/);
+  assert.equal(out.automaticFollowUp,null);
+  const explicit = detailsOf(await ctx.tool.execute("continue", {
+    action:"start_followup", project:ctx.project, fromRunId:ctx.runId,
+  }, undefined, undefined));
+  assert.equal(explicit.error,"followup_verification_incomplete");
+  assert.equal(explicit.runId,null);
+  assert.deepEqual(JSON.parse(await readFile(ctx.deliveryMarker,"utf8")),request);
+});
+
+test("application rate-limit review prose cannot cancel progress; incomplete review still preserves remaining validation", async t => {
+  const ctx = await setup(t,"causal-replay");
+  await preservedAttempt(ctx,{reviewVerification:"incomplete"});
+  const session = JSON.parse(await readFile(ctx.launched.directImplementationStatus,"utf8"));
+  await writeFile(session.stdoutPath,"Review finding: matching has no concurrency or rate limits. HTTP 429 handling belongs to the application.\n");
+  const active = await reconcile(ctx);
+  assert.equal(active.status.phase,"implementation_launched");
+  assert.notEqual(active.status.failureClass,"rate_limited");
+  assert.equal(active.automaticRepositoryDelivery,null);
+  const policyStop = detailsOf(await ctx.tool.execute("policy-stop",{action:"stop_implementation",...ctx.params,stopIntent:"failure-policy"},undefined,undefined));
+  assert.equal(policyStop.error,"automatic_stop_not_recommended");
+  await forceNonZero(ctx.launched);
+  const partial = await reconcile(ctx);
+  assert.equal(partial.status.phase,"closed_partial");
+  assert.equal(partial.status.failureClass,"review_infrastructure_failed");
+  assert.equal(partial.automaticFollowUp,null);
+  const request = JSON.parse(await readFile(ctx.deliveryMarker,"utf8"));
+  assert.equal(request.draft,true);
+  assert.match(request.findings.join("\n"),/Complete independent review/);
+});
+
+// A local repository adapter commits the draft and reports the same PR on
+// publication, verification refresh and issue lookup.
+async function useDraftAdapter(ctx, issueState = "OPEN", existingBranch = "", base = "main") {
+  await writeFile(join(ctx.root, "delivery-runner.sh"), `#!/usr/bin/env node
+const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const req = JSON.parse(fs.readFileSync(process.argv[2]));
+fs.writeFileSync(${JSON.stringify(ctx.deliveryMarker)}, JSON.stringify(req));
+const git = (...args) => String(execFileSync("git", args)).trim();
+if (req.operation !== "issues" && git("status", "--porcelain")) {
+  git("add", "-A");
+  git("commit", "-qm", "draft");
+}
+const commit = git("rev-parse", "HEAD");
+const branch = ${JSON.stringify(existingBranch)} || git("branch", "--show-current");
+const pullRequest = { number:7, url:"https://example.invalid/pull/7", state:"OPEN", headRefOid:commit, headRefName:branch, baseRefName:${JSON.stringify(base)}, isCrossRepository:false };
+const issues = [{number:11,title:"Finish review",body:"Review remaining work",url:"https://example.invalid/issues/11",state:${JSON.stringify(issueState)}}];
+process.stdout.write(JSON.stringify({ok:true, commit, branch, baseBranch:pullRequest.baseRefName, pullRequest, issues}));
+`);
+}
+
+test("an interrupted command session requests a real continuation issue without publishing runner output", async t => {
+  const ctx = await setup(t, "command-task", "command");
+  await useDraftAdapter(ctx);
+  const baseline = await git(ctx.checkout, "rev-parse", "HEAD");
+  await git(ctx.checkout, "commit", "--allow-empty", "-m", "in-progress command work");
+  await writeFile(join(ctx.checkout, "partial.txt"), "preserve this work\n");
+  await forceNonZero(ctx.launched);
+  const partial = await reconcile(ctx);
+  assert.equal(partial.status.phase, "closed_partial");
+  const request = JSON.parse(await readFile(ctx.deliveryMarker, "utf8"));
+  assert.equal(request.preservedBaseline, baseline);
+  assert.notEqual(request.preservedBaseline, await git(ctx.checkout, "rev-parse", "HEAD"));
+  assert.deepEqual(request.findings, ["Finish the remaining approved work on the preserved branch and rerun its validation checks."]);
+  assert.equal(request.draft, true);
+  assert.equal(request.autoMerge, false);
+  assert.equal(await git(ctx.checkout, "show", "HEAD:partial.txt"), "preserve this work");
+});
+
+const completedReport = {
+  verification_status: "complete",
+  findings: [
+    { severity: "normal", verdict: "confirmed", file: "src/hello.ts", line: 42, title: "Handle a blank name", detail: "Trim whitespace before choosing the greeting." },
+    { severity: "normal", verdict: "false-positive", title: "Dismissed report" },
+    { severity: "nit", verdict: "confirmed", title: "Optional formatting" },
+  ],
+};
+
+async function checkContinuation(t, label, partial, continued) {
+  const session = JSON.parse(await readFile(continued.directImplementationStatus, "utf8"));
+  const prompt = await readFile(session.promptPath, "utf8");
+  assert.match(prompt, /Resolve confirmed finding \(src\/hello.ts:42\): Handle a blank name/);
+  assert.match(prompt, /Trim whitespace before choosing the greeting/);
+  assert.doesNotMatch(prompt, /Dismissed report|Optional formatting/);
+  assert.equal(continued.followUp.verificationTasks.length, 1);
+  t.diagnostic(JSON.stringify({ origin: label, phase: partial.status.phase,
+    before: partial.status.outputRecovery.reviewVerification, draft: partial.status.repositoryDelivery.pullRequest.number,
+    sameCommit: partial.status.repositoryDelivery.commit === continued.followUp.commit,
+    continuation: continued.phase, confirmedTaskInPrompt: continued.followUp.verificationTasks[0] }));
+}
+
+test("recheck requires a complete verifier document bound to the preserved attempt and PR", async t => {
+  const ctx = await setup(t,"verification-refresh");
+  await useDraftAdapter(ctx);
+  const { outputPath } = await preservedAttempt(ctx,{ reviewVerification:"incomplete" });
+  await stoppedState(ctx);
+  const partial = await reconcile(ctx);
+  const manifestPath = partial.status.implementationOutputHandoff.manifestPath;
+  const manifest = JSON.parse(await readFile(manifestPath,"utf8"));
+  const invoke = async () => detailsOf(await ctx.tool.execute("recheck",{ action:"recheck_verification", ...ctx.params }));
+  assert.equal((await invoke()).error, "followup_verification_incomplete");
+  const findings = join(ctx.home, ".claude-octopus", "results", "verified.json");
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, reviewVerification:"complete", reviewFindings:findings }));
+  await writeFile(findings, JSON.stringify({ findings:[{verdict:"unverified"}] }));
+  assert.equal((await invoke()).error, "followup_verification_incomplete");
+  await writeFile(findings, JSON.stringify({ verification_status: "pending", findings:[{verdict:"confirmed"}] }));
+  assert.equal((await invoke()).error, "followup_verification_incomplete");
+  await writeFile(findings, JSON.stringify(completedReport));
+  await writeFile(join(outputPath, "changed.txt"), "not reviewed\n");
+  assert.equal((await invoke()).error, "verification_recheck_output_changed");
+  await rm(join(outputPath, "changed.txt"));
+  await useDraftAdapter(ctx, "OPEN", "", "changed-base");
+  assert.equal((await invoke()).error, "verification_recheck_pull_request_changed");
+  await useDraftAdapter(ctx);
+  await useDraftAdapter(ctx);
+  const restored = await invoke();
+  assert.equal(restored.ok,true,JSON.stringify(restored));
+  assert.equal(restored.status.phase,"closed_partial");
+  assert.equal(restored.status.outputRecovery.reviewVerification,"complete");
+  assert.equal(restored.status.validationEvidence,null);
+  await rm(findings); // only the frozen recheck can supply these tasks now
+  await useDraftAdapter(ctx, "CLOSED");
+  assert.equal((await reconcile(ctx)).automaticFollowUp,null);
+  const continued = detailsOf(await ctx.tool.execute("continue",{ action:"start_followup", project:ctx.project, fromRunId:ctx.runId }));
+  assert.equal(continued.ok,true,JSON.stringify(continued));
+  assert.equal(continued.followUp.pullRequest.number,7);
+  assert.deepEqual(continued.followUp.issues, []);
+  await checkContinuation(t, "current", partial, continued);
+
+  // The verifier task has no corresponding open issue. Interrupt this first
+  // follow-up on a later commit before it addresses the original finding.
+  await useDraftAdapter(ctx, "CLOSED", continued.followUp.branch);
+  const retry = { ...ctx, runId: continued.runId, checkout: outputPath, launched: continued,
+    params: { ...ctx.params, runId: continued.runId, projectRoot: outputPath } };
+  const again = await preservedAttempt(retry);
+  await writeFile(join(again.outputPath, "additional.txt"), "more partial progress\n");
+  await stoppedState(retry);
+  const preserved = await reconcile(retry);
+  assert.equal(preserved.status.phase, "closed_partial");
+  const second = detailsOf(await ctx.tool.execute("second", { action:"start_followup", project:ctx.project, fromRunId:continued.runId }));
+  assert.equal(second.ok, true, second.error);
+  assert.equal(second.followUp.generation, 2);
+  assert.equal(second.followUp.pullRequest.number, 7);
+  assert.deepEqual(second.followUp.issues, []);
+  assert.notEqual(second.followUp.commit, continued.followUp.commit);
+  assert.equal(second.followUp.originalPlan, continued.followUp.originalPlan);
+  await checkContinuation(t, "second interruption", preserved, second);
+});
+
+test("resuming a published review failure validates and completes the same draft by default", async t => {
+  const ctx = await setup(t,"draft-resume");
+  await useDraftAdapter(ctx);
+  await preservedAttempt(ctx);
+  const session = JSON.parse(await readFile(ctx.launched.directImplementationStatus,"utf8"));
+  await writeFile(session.stdoutPath,"Contextual code review\nNo changes found to review\nThis is NOT a clean review\n");
+  await forceNonZero(ctx.launched);
+  const partial = await reconcile(ctx);
+  assert.equal(partial.status.phase,"closed_partial");
+  assert.equal(partial.status.repositoryDelivery.classification,"partial");
+  const invoke = async (action,extra={}) => detailsOf(await ctx.tool.execute(action,{ action, ...ctx.params, ...extra }));
+  const resumed = await invoke("resume_finalization");
+  assert.equal(resumed.ok,true,JSON.stringify(resumed));
+  assert.equal(resumed.status.resumedDelivery.pullRequest.number,7);
+  assert.equal((await invoke("request_final_validation")).error,"mechanical_validation_required");
+  assert.equal((await invoke("run_final_validation")).ok,true);
+  assert.equal((await invoke("request_final_validation")).ok,true);
+  const accepted = await invoke("record_final_validation",{validationText:"go"});
+  assert.equal(accepted.phase,"delivery_published",JSON.stringify(accepted));
+  const request = JSON.parse(await readFile(ctx.deliveryMarker,"utf8"));
+  assert.equal(request.classification,"success");
+  assert.equal(request.targetPullRequest.number,7);
+  assert.equal(request.baseBranch, partial.status.repositoryDelivery.baseBranch);
+  assert.equal(request.targetCommit,partial.status.repositoryDelivery.commit);
+  assert.equal(request.targetBranch,partial.status.repositoryDelivery.branch);
+  assert.deepEqual(request.closesIssues,[11]);
+});
+
+test("initial stopped delivery uses the completed verifier report even before a correction summary exists", async t => {
+  const ctx = await setup(t, "verified-before-stop");
+  await preservedAttempt(ctx);
+  const results = join(ctx.home, ".claude-octopus", "results");
+  const path = join(results, `.tangle-${ctx.launched.implementationAttemptId}-git.json`);
+  const manifest = JSON.parse(await readFile(path, "utf8"));
+  const reviewFindings = join(results, "completed-review.json");
+  await writeFile(reviewFindings, JSON.stringify(completedReport));
+  await writeFile(path, JSON.stringify({ ...manifest, reviewVerification: "complete", reviewFindings }));
+  await stoppedState(ctx);
+  const { status, automaticFollowUp } = await reconcile(ctx);
+  assert.equal(status.phase, "closed_partial");
+  assert.equal(automaticFollowUp, null);
+  const request = JSON.parse(await readFile(ctx.deliveryMarker, "utf8"));
+  assert.equal(request.draft, true);
+  assert.equal(request.autoMerge, false);
+  assert.deepEqual(request.findings, ["Resolve confirmed finding (src/hello.ts:42): Handle a blank name — Trim whitespace before choosing the greeting."]);
+  t.diagnostic(JSON.stringify({ origin: "completed before stop", phase: status.phase, draft: request.draft, issuesRequested: request.findings }));
+});
+
+for (const kind of ["absent path", "missing report", "partial verdicts", "invalid state"]) {
+  test(`a complete manifest needs verified evidence before continuation (${kind})`, async t => {
+    const ctx = await setup(t, "evidence-hold");
+    await useDraftAdapter(ctx);
+    await preservedAttempt(ctx, { reviewVerification: "complete" });
+    const results = join(ctx.home, ".claude-octopus", "results");
+    const path = join(results, `.tangle-${ctx.launched.implementationAttemptId}-git.json`);
+    const manifest = JSON.parse(await readFile(path, "utf8"));
+    const report = join(results, "review.json");
+    if (kind !== "absent path") manifest.reviewFindings = report;
+    if (kind === "invalid state") manifest.reviewVerification = "failed";
+    await writeFile(path, JSON.stringify(manifest));
+    if (kind === "partial verdicts") {
+      const unverified = { severity: "normal", title: "Not verified" };
+      await writeFile(report, JSON.stringify({ findings: [completedReport.findings[0], unverified] }));
+    } else if (kind === "invalid state") await writeFile(report, JSON.stringify(completedReport));
+    await forceNonZero(ctx.launched);
+    const partial = await reconcile(ctx);
+    assert.equal(partial.status.phase, "closed_partial");
+    assert.equal(partial.status.outputRecovery.reviewVerification, "incomplete");
+    assert.equal(partial.automaticFollowUp, null);
+    const request = JSON.parse(await readFile(ctx.deliveryMarker, "utf8"));
+    assert.match(request.findings.join("\n"), /Complete independent review/);
+    assert.doesNotMatch(request.findings.join("\n"), /Not verified|Handle a blank name/);
+    const run = (action, params) => ctx.tool.execute(action, { action, project: ctx.project, ...params }).then(detailsOf);
+    assert.equal((await run("start_followup", { fromRunId:ctx.runId })).error, "followup_verification_incomplete");
+    assert.equal((await run("recheck_verification", { runId:ctx.runId })).error, "followup_verification_incomplete");
+    await writeFile(report, JSON.stringify(completedReport));
+    await writeFile(path, JSON.stringify({ ...manifest, reviewVerification:"complete", reviewFindings:report }));
+    const restored = await run("recheck_verification", { runId:ctx.runId });
+    assert.equal(restored.ok, true, restored.error);
+    assert.equal(restored.status.verificationTasks.length, 1);
+    assert.match(restored.status.verificationTasks[0], /Handle a blank name/);
+    assert.equal(restored.status.phase, "closed_partial");
+  });
+}
+
+test("two requests to continue one preserved draft can launch only one implementation", async t => {
+  const ctx = await setup(t, "one-continuation");
+  await useDraftAdapter(ctx);
+  await preservedAttempt(ctx);
+  await stoppedState(ctx);
+  const partial = await reconcile(ctx);
+  assert.equal(partial.status.phase, "closed_partial");
+  assert.equal(partial.automaticFollowUp, null);
+  const attempts = await Promise.all(["first", "second"].map(async runId =>
+    detailsOf(await ctx.tool.execute(runId, { action: "start_followup", project: ctx.project, fromRunId: ctx.runId, runId }))));
+  assert.equal(attempts.filter(result => result.ok).length, 1);
+  const accepted = attempts.find(result => result.ok);
+  const refused = attempts.find(result => !result.ok);
+  assert.equal(refused.error, "followup_already_started");
+  assert.equal(refused.followUpRunId, accepted.runId);
+  const source = detailsOf(await ctx.tool.execute("read-source", { action: "status", project: ctx.project, runId: ctx.runId }));
+  assert.equal(source.status.followUpRunId, accepted.runId);
+  assert.equal(accepted.followUp.commit, partial.status.repositoryDelivery.commit);
 });

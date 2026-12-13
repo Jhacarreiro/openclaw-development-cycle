@@ -256,7 +256,9 @@ Reply to main; the run will resume after answer_intervention.`);
                   : {}),
             };
       const observerFinalization = await finalizeObserverSessions(dir, status, "failed");
-      return await cycleStatus(dir, { ...patch, observerFinalization });
+      // Keep incomplete verification across stops and delivery retries.
+      return await cycleStatus(dir, { ...patch, observerFinalization,
+        ...(reviewNonConvergence?.reviewVerification === "incomplete" ? { reviewNonConvergence } : {}) });
     }
     return status;
   }

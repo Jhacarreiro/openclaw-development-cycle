@@ -50,16 +50,16 @@ Each run has the following fields. Unavailable scalar values are `null`, with a 
 | `finalDecision` | `go`, `revise`, or `stop`, parsed from `final_validation_response.md` with the existing `parseFinalDecision` helper. |
 | `implementationAdapter` | Recorded `status.json.implementationAdapter`. |
 | `failureClass` | `status.json.failureClass` verbatim; never derived from phase or logs. Absence does not establish success. |
-| `interventionCount` | Recorded `status.json.interventionAnswerCount`: answered interventions. Runs created before this field existed leave it unavailable. |
-| `correctionRounds` | Recorded `status.json.correctionRoundCount`: launched `start_corrections` rounds. Automatic council rounds are in `councilCorrectionRounds`. Older runs leave it unavailable. |
+| `interventionCount` | Recorded `status.json.interventionAnswerCount`: answered interventions. |
+| `correctionRounds` | Recorded `status.json.correctionRoundCount`: launched `start_corrections` rounds. Automatic council rounds are in `councilCorrectionRounds`. |
 | `councilCorrectionRounds` | Recorded `status.json.councilCorrectionCount`; automatic council corrections only. |
 | `automaticRecoveryCount` | Cumulative `status.json.automaticPlannerRecoveryCount` only; unavailable if absent. |
 | `automaticRecoveryEvents` | Retained automatic recovery JSONL event count; `0` when the recorded total is `0` and no log exists; unavailable when the recorded total proves history is missing. |
 | `deliveryOutcome` | Delivery `classification`: `success`, `partial`, or `invalid`. Source is `repository_delivery.json`, falling back to `status.repositoryDelivery` only if the file is absent. |
 | `prUrl` | Delivery `pullRequest.url`. |
 | `deliveryOk`, `deliverySkipped`, `deliveryLocalOnly`, `deliveryMerged`, `prState` | Delivery `ok`, `skipped`, `localOnly`, `merged`, and `pullRequest.state`; missing flags remain unavailable. |
-| `createdAt`, `updatedAt` | Recorded run `status.json` timestamps. `createdAt` is written with the first status of runs created since run tracking was added; older runs leave it unavailable. |
-| `startedAt` | Recorded run `status.json.startedAt`: the first implementation launch of a run that has `createdAt`. |
+| `createdAt`, `updatedAt` | Recorded run `status.json` timestamps. `createdAt` is written with the first status.. |
+| `startedAt` | Recorded run `status.json.startedAt`: the first implementation launch. |
 | `endedAt` | Recorded `status.json.closedAt` when the phase is `closed`, or `stoppedAt` when it is `stopped`. Other phases have no run endpoint yet. |
 | `durationMs` | Difference between `startedAt` and `endedAt` when both are recorded. `updatedAt` is never an endpoint. |
 | `attemptCreatedAt`, `attemptEndedAt`, `attemptDurationMs` | Latest attempt's `createdAt`, `stoppedAt` or `exitedAt`, and their difference, from contained `status.directCorrectionsStatus` when recorded, else `status.directImplementationStatus` (`start_implementation` clears the corrections pointer). These measure an attempt, not the cycle. |

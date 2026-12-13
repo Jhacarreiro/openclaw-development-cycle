@@ -7,14 +7,6 @@ const RUN_TIEBREAKER_LENGTH = 6;
 const RUN_ID_SUFFIX_LENGTH = 1 + RUN_TIMESTAMP_LENGTH + 1 + RUN_TIEBREAKER_LENGTH;
 const RUN_PROJECT_PREFIX_MAX = CLEAN_ID_MAX_LENGTH - RUN_ID_SUFFIX_LENGTH;
 
-export function legacyCleanId(input: unknown, fallback = "run", maxLength = CLEAN_ID_MAX_LENGTH): string {
-  const cleaned = String(input ?? "")
-    .replace(/[^a-zA-Z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, maxLength);
-  return cleaned || fallback;
-}
-
 function identityDigest(raw: string): string {
   return createHash("sha256").update(raw).digest("hex");
 }
@@ -41,16 +33,11 @@ export function cleanId(input: unknown, fallback = "run", maxLength = CLEAN_ID_M
     .slice(0, maxLength);
   // path.join treats "." / ".." as traversal; never emit them as directory names.
   const dotToken = /^\.+$/.test(sanitized);
-  // Match current main: ".", "..", and pure-dot tokens map to the stable
-  // fallback so existing runs/run state stay discoverable after upgrade.
   if (dotToken) return fallback;
   const base = sanitized ? sanitized : fallback;
   const emptyInput = !trimmed;
   const alreadyReserved = DIGEST_SUFFIX_PATTERN.test(base);
-  // Reserve the digest-shaped namespace too. A literal clean input such as
-  // "foo-id-<sha256>" must not alias the canonical identifier generated for
-  // some different raw input. Marker-shaped literals are escaped by hashing
-  // their own raw bytes and preserving the legacy path as a read fallback.
+  // Rehash inputs that only become a reserved handle after normalization.
   const needsIdentity = !emptyInput && (raw !== sanitized || !sanitized || raw.length > maxLength || alreadyReserved);
   if (!needsIdentity) return base;
 
@@ -60,19 +47,6 @@ export function cleanId(input: unknown, fallback = "run", maxLength = CLEAN_ID_M
   if (prefixLength < 1) return digest.slice(0, maxLength);
   const prefix = (alreadyReserved ? base.replace(DIGEST_SUFFIX_PATTERN, "") : base).slice(0, prefixLength);
   return `${prefix}${suffix}`;
-}
-
-export function idPathCandidates(input: unknown, fallback = "run", maxLength = CLEAN_ID_MAX_LENGTH): string[] {
-  const next = cleanId(input, fallback, maxLength);
-  const prev = legacyCleanId(input, fallback, maxLength);
-  if (prev === next || /^\.+$/.test(prev) || isCanonicalId(prev, maxLength)) return [next];
-  return [next, prev];
-}
-
-export function projectPathCandidates(input: unknown, fallback = "run", maxLength = CLEAN_ID_MAX_LENGTH): string[] {
-  const raw = String(input ?? "");
-  if (isCanonicalId(raw, maxLength)) return [raw];
-  return idPathCandidates(input, fallback, maxLength);
 }
 
 export function newRunId(project: unknown, now = new Date()): string {

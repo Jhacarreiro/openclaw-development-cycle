@@ -23,7 +23,7 @@ import { looksLikePlanRequest, analyzeImplementationPlan, normalizeImplementatio
 import { createPlanningPack } from "./cycle/planning-pack.js";
 import { createOctopusOutput } from "./cycle/octopus-output.js";
 import { createRepositoryDelivery } from "./cycle/repository-delivery.js";
-import { createFollowUp } from "./cycle/follow-up.js";
+import { createFollowUp, shouldAutoContinuePartialDelivery } from "./cycle/follow-up.js";
 import { createImplementationStatus } from "./cycle/implementation-status.js";
 import { createRuntimeObservation } from "./cycle/runtime-observation.js";
 import { createFinalValidation } from "./cycle/final-validation.js";
@@ -112,8 +112,8 @@ const {
   dcNotifyMain, resolveTrustedProjectWikiPath, pinTrustedProjectRoot, readAllowedTextFile,
   pinContainedWikiDir, persistApprovedPlan, createImplementationRunnerSession,
   createImplementationObserverSession, updateImplementationObserverSession, finalizeObserverSessions,
-  writePlanningPack, repositoryDeliveryMissingRequiredOutput, octopusAttemptPristine,
-  resumeReviewInfrastructureFinalization, requiredValidationError, finalizeRepositoryDeliveryState,
+  writePlanningPack, repositoryDeliveryMissingRequiredOutput, octopusAttemptPristine, execGit,
+  recoverPreservedAttemptStatus, recheckVerification, resumeReviewInfrastructureFinalization, requiredValidationError, finalizeRepositoryDeliveryState,
   reconcileRepositoryDeliveryState, autoCommitCanonicalPlan, refreshLaunchedImplementationStatus,
   cycleRuntimeSummary, writeFinalValidationPack, runExternalFinalValidation, maybeRunCouncilEndgate,
   stopLaunchedImplementation, maybeHandleStalledRun, isExactBroadProjectRoot, prepareFollowUp,
@@ -186,12 +186,11 @@ async function maybeAutoRecoverImplementationFailure(dir: string, status: any, p
   return { attempted: true, classification, pristineState, recoveryEvent, relaunch, status: nextStatus || marked };
 }
 
-// Run tracking fields exist only on runs created with them, so older runs never get partial counts.
 function countedOnce(status: any, field: "interventionAnswerCount" | "correctionRoundCount") {
-  return Number.isSafeInteger(status?.[field]) ? { [field]: status[field] + 1 } : {};
+  return { [field]: status[field] + 1 };
 }
 function firstLaunch(status: any) {
-  return status?.createdAt && !status?.startedAt ? { startedAt: new Date().toISOString() } : {};
+  return !status?.startedAt ? { startedAt: new Date().toISOString() } : {};
 }
 
 async function latestRunDir(project: string) {
@@ -231,18 +230,32 @@ async function projectCycle(params: CycleParameters | null | undefined): Promise
   if (action !== "status" && params[lifecycleLockHeld] !== true) {
     await mkdir(dir, { recursive: true });
     let lifecycleLock: Awaited<ReturnType<typeof acquireLock>>;
+    let sourceLock: Awaited<ReturnType<typeof acquireLock>> | undefined;
     try {
+      // Manual continuations with different destination IDs compete for the
+      // same source budget and branch. Reconcile already owns the source lock.
+      if (action === "start_followup" && params.fromRunId && !params[followUpOnlyIfSourceIsLatest]) {
+        const sourceId = cleanId(params.fromRunId, "");
+        if (!sourceId) return { ok: false, project, runId: null, error: "fromRunId_required" };
+        const source = cycleDir(rawProject, sourceId);
+        if (source !== dir) {
+          const phase = (await loadJson(join(source, "status.json"))).phase;
+          if (phase !== "closed_partial") return { ok: false, project, runId: null, error: "followup_source_not_closed_partial", phase: phase || null };
+          sourceLock = await acquireLock(join(source, ".lifecycle-action.lock"), lifecycleLockTimeoutMs);
+        }
+      }
       lifecycleLock = await acquireLock(join(dir, ".lifecycle-action.lock"), lifecycleLockTimeoutMs);
     } catch (err: any) {
+      await sourceLock?.release();
       return { ok: false, error: "lifecycle_action_busy", project, runId, dir, action, detail: String(err?.message || err) };
     }
     try {
-      if (!(await lifecycleLock.isHeld())) {
+      if (!(await lifecycleLock.isHeld()) || (sourceLock && !(await sourceLock.isHeld()))) {
         return { ok: false, error: "lifecycle_action_lock_lost", project, runId, dir, action };
       }
       return await projectCycle({ ...params, project: rawProject, [resolvedCycleDir]: dir, [lifecycleLockHeld]: true });
     } finally {
-      await lifecycleLock.release();
+      try { await lifecycleLock.release(); } finally { await sourceLock?.release(); }
     }
   }
   const status = await loadJson(join(dir, "status.json"));
@@ -296,6 +309,7 @@ async function projectCycle(params: CycleParameters | null | undefined): Promise
       const earlyPolicy = await dcPersistFailure(dir, effectiveStatus, await dcClassify(dir, { ...effectiveStatus, project, runId }, earlyRuntime));
       effectiveStatus = earlyPolicy.status || effectiveStatus;
     }
+    effectiveStatus = await recoverPreservedAttemptStatus(dir, effectiveStatus);
     const automaticRecovery = await supersededForDriver()
       ? { attempted: false, status: null, relaunch: null }
       : await maybeAutoRecoverImplementationFailure(dir, { ...effectiveStatus, project, runId }, params);
@@ -333,25 +347,26 @@ async function projectCycle(params: CycleParameters | null | undefined): Promise
     const failurePolicy = await dcPersistFailure(dir, effectiveStatus, runtimeEvent);
     effectiveStatus = failurePolicy.status || effectiveStatus;
     let automaticRepositoryDelivery: any = null;
-    const failureDeliveryPhase = ["implementation_failed", "corrections_failed", "stopped"].includes(String(effectiveStatus?.phase || ""));
-    if (repositoryDeliveryConfig.enabled && failureDeliveryPhase && repositoryDeliveryMissingRequiredOutput(effectiveStatus)) {
+    const failureDeliveryPhase = ["implementation_failed", "corrections_failed", "stopped", "review_infrastructure_failed"].includes(String(effectiveStatus?.phase || ""));
+    const publicationHeldForActiveProvider = (runtime?.richObservation?.alerts || []).some((a: any) => a?.code === "provider_processes_outside_observed_tree");
+    if (!publicationHeldForActiveProvider && repositoryDeliveryConfig.enabled && failureDeliveryPhase && repositoryDeliveryMissingRequiredOutput(effectiveStatus)) {
       effectiveStatus = await cycleStatus(dir, {
         repositoryDeliverySuppressed: {
           reason: "octopus_output_path_missing",
           phase: String(effectiveStatus?.phase || ""),
           suppressedAt: new Date().toISOString(),
         },
-        nextAction: "No deliverable Octopus output exists for this attempt. Start a new clean plan/implementation handoff after fixing the blocker.",
+        nextAction: "No publishable progress was verified for this exact attempt. Inspect outputRecovery and the attempt manifest; preserve any work before choosing a continuation.",
       });
-    } else if (repositoryDeliveryConfig.enabled && failureDeliveryPhase && !(await supersededForDriver())) {
+    } else if (!publicationHeldForActiveProvider && repositoryDeliveryConfig.enabled && failureDeliveryPhase && !(await supersededForDriver())) {
       automaticRepositoryDelivery = await finalizeRepositoryDeliveryState(dir, { ...effectiveStatus, project, runId }, params);
       effectiveStatus = automaticRepositoryDelivery.status || effectiveStatus;
     }
     let automaticFollowUp: any = null;
     // Keyed on durable state, so a restart or a failed issue lookup is retried
     // by the next reconcile; only a refusal that cannot change records a block.
-    if (repositoryDeliveryConfig.followUpAutoStart && effectiveStatus?.phase === "closed_partial"
-      && effectiveStatus?.failureClass === "review_non_convergence" && effectiveStatus?.repositoryDelivery?.issues?.length
+    if (!publicationHeldForActiveProvider && repositoryDeliveryConfig.followUpAutoStart && effectiveStatus?.phase === "closed_partial"
+      && shouldAutoContinuePartialDelivery(effectiveStatus) && effectiveStatus?.repositoryDelivery?.issues?.length
       && !effectiveStatus?.followUpRunId && !effectiveStatus?.followUpBlocked) {
       // The residue of a review that did not converge is the next run's work:
       // continue on the same PR branch until the issues close or the
@@ -376,6 +391,10 @@ async function projectCycle(params: CycleParameters | null | undefined): Promise
   const transition = checkActionTransition(action, status?.phase);
   if (!transition.ok) {
     return { project, runId, dir, ...transition, nextAction: "Inspect status and invoke only the action allowed for the current phase." };
+  }
+
+  if (action === "recheck_verification") {
+    return { project, runId, dir, ...await recheckVerification(dir, status) };
   }
 
   if (action === "resume_finalization") {
@@ -614,9 +633,14 @@ Create or validate the implementation plan only. Do not implement. The plan must
       await pinnedProjectRoot?.handle.close().catch(() => null);
       return { ok: false, error: "missing_implementation_plan", project, runId, dir, expected: join(dir, "implementation_plan.md") };
     }
+    const adapter = String(params.implementationAdapter || status.implementationAdapter || implementationConfig.adapter);
+    // Keep the first command baseline across retries and corrections.
+    const captureBaseline = adapter === "command" && !status.commandBaseline;
+    const head = captureBaseline && pinnedProjectRoot
+      ? await execGit(["rev-parse", "--verify", "HEAD"], pinnedProjectRoot.procPath) : null;
     await pinnedProjectWiki?.handle.close().catch(() => null);
     await pinnedProjectRoot?.handle.close().catch(() => null);
-    const adapter = String(params.implementationAdapter || status.implementationAdapter || implementationConfig.adapter);
+    if (captureBaseline) await cycleStatus(dir, { commandBaseline: head?.ok ? head.stdout.trim() : null });
     const command = String(params.implementationCommand || (adapter === "octopus" ? "tangle" : "implement"));
     if (adapter === "octopus" && command !== "tangle") return { ok: false, error: "unsupported_octopus_command", supported: ["tangle"] };
     const resumeBlock = resumeDecision
@@ -817,6 +841,10 @@ Create or validate the implementation plan only. Do not implement. The plan must
   }
 
   if (action === "finalize_delivery") {
+    const currentRuntime = await cycleRuntimeSummary(dir, status);
+    if ((currentRuntime?.richObservation?.alerts || []).some((a: any) => a?.code === "provider_processes_outside_observed_tree")) {
+      return { ok: false, error: "repository_delivery_active_provider", project, runId, dir, phase: status?.phase };
+    }
     const finalized = await finalizeRepositoryDeliveryState(dir, { ...status, project, runId }, params);
     return { ok: finalized.ok, project, runId, dir, phase: finalized.phase, delivery: finalized.delivery };
   }

@@ -28,6 +28,11 @@ The plugin registers one OpenClaw tool, `development_cycle`:
 
 State is persisted under `$HOME/.openclaw/development-cycle` by default, so runs survive OpenClaw turns and process restarts.
 
+Failed or stopped Octopus attempts can preserve verified partial progress in a
+draft PR with remaining-work issues. Follow-up runs continue that PR from its
+open issues and the original acceptance criteria. See
+[partial delivery and continuation](docs/partial-delivery-recovery.md).
+
 ### Supervision modes
 
 The state machine is designed to support two operating styles:
@@ -140,6 +145,18 @@ stop
 
 `go` produces a successful terminal delivery. `revise` is also terminal for the current plan: the implementation is materialized as a partial delivery and unresolved findings become follow-up work (for example repository issues or a new development plan). It does not automatically launch another correction attempt. `stop` materializes a stopped/partial outcome when repository delivery policy permits it.
 
+With the bundled GitHub publisher, partial deliveries open as drafts.
+A continuation checks the delivery commit, branch and pull request against
+GitHub before starting. The publisher checks the target again before and
+after pushing, then marks a successful continuation ready for review.
+Automatic merge still depends on repository policy. A partial delivery
+cancels any queued automatic merge before updating the branch.
+
+Continuations use one delivery contract. Publication records the branch,
+base branch, commit and PR number and URL. The live PR lookup must return
+`headRefName`, `baseRefName`, `headRefOid`, `isCrossRepository`, `number`, `url`
+and `state`. Start a new run if the original delivery lacks this information.
+
 ## Actions
 
 | Action | Purpose |
@@ -151,19 +168,20 @@ stop
 | `reconcile` | Refresh runtime state and apply enabled follow-up behavior. |
 | `stop_implementation` | Stop the supervised runner session (its process group and any subtasks in their own groups). |
 | `answer_intervention` | Answer a pending implementation intervention and relaunch the same approved plan with the response. |
+| `recheck_verification` | Recheck completed verifier evidence on the preserved draft. The run stays partial until an explicit follow-up. |
 | `resume_finalization` | Revalidate a preserved Octopus output after a narrowly classified review-infrastructure-only failure; never relaunches implementation. |
 | `record_delivery` | Record externally supplied delivery evidence. |
 | `run_final_validation` | Run configured validation commands. |
 | `request_final_validation` | Build the final validation pack. |
 | `record_final_validation` | Record `go`, `revise`, or `stop`. |
 | `start_followup` | Start a run from the open follow-up issues of a `closed_partial` run (`fromRunId`). It works on the delivery PR's checkout and adds its commits to that PR's branch; on success the PR is renamed and closes those issues when it merges. `reconcile` starts it automatically after a review that did not converge, up to `DEVELOPMENT_CYCLE_FOLLOWUP_MAX_GENERATIONS`. |
-| `start_corrections` | Optional/manual targeted correction pass for legacy or explicitly supervised correction workflows. A final `revise` no longer launches corrections automatically. |
+| `start_corrections` | Optional/manual targeted correction pass for explicitly supervised correction workflows. A final `revise` no longer launches corrections automatically. |
 | `finalize_delivery` | Classify a terminal outcome as `success`, `partial` or `invalid`; publish success/partial work through the repository delivery adapter, or close locally when delivery is disabled. |
 | `close` | Close a validated or stopped cycle. |
 
 Invalid phase transitions are rejected by the state machine.
 
-When an Octopus attempt exits non-zero only because contextual review infrastructure explicitly reports `No changes found to review`, while a trusted Tangle output handoff is already materialized, `reconcile` records `review_infrastructure_failed` instead of flattening the run into a generic implementation failure. The output is preserved and marked resume-eligible. `resume_finalization` revalidates the exact attempt manifest, source checkout, worktree, and branch before moving back to `implementation_delivered`; `run_final_validation` is still mandatory before final review or repository delivery. Other non-zero failures do not use this recovery path.
+When an Octopus attempt exits non-zero only because contextual review infrastructure explicitly reports `No changes found to review`, while a trusted Tangle output handoff is already materialized, `reconcile` records `review_infrastructure_failed` instead of flattening the run into a generic implementation failure. The output is preserved and marked resume-eligible, including when its verified progress is published as a partial draft. `resume_finalization` revalidates the exact attempt manifest, source checkout, worktree, and branch before moving back to `implementation_delivered`; `run_final_validation` is still mandatory before final review or successful repository delivery. Other non-zero failures do not use this dedicated finalization recovery path.
 
 ### Approved-plan normalization
 

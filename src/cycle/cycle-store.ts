@@ -169,7 +169,6 @@ export function createCycleStore(deps: CycleStoreDeps) {
   const saveJson = filesystemStore.saveJson;
   async function cycleStatus(dir: string, patch: any) {
     const previous = await filesystemStore.loadJson<any>(join(dir, "status.json"));
-    // A new run starts its own lifecycle record; older runs keep these fields absent instead of guessed.
     const created = Object.keys(previous || {}).length === 0
       ? { createdAt: new Date().toISOString(), interventionAnswerCount: 0, correctionRoundCount: 0 }
       : {};
@@ -185,9 +184,7 @@ export function createCycleStore(deps: CycleStoreDeps) {
     const statePath = join(dir, "phase_notification_state.json");
     const eventsPath = join(dir, "phase_notification_events.jsonl");
     const signature = JSON.stringify({ phase: notice.phase, project: next?.project || "", runId: next?.runId || "" });
-    // Runs started before the rename keep their dedupe state in the legacy file.
-    let state = await filesystemStore.loadJson<any>(statePath);
-    if (!state?.lastSignature) state = await filesystemStore.loadJson<any>(join(dir, "telegram_update_state.json"));
+    const state = await filesystemStore.loadJson<any>(statePath);
     if (state?.lastSignature === signature) return next;
 
     const result = await sendCycleMessage({ __notificationAudit: { eventsPath, event: {
@@ -242,6 +239,9 @@ export function createCycleStore(deps: CycleStoreDeps) {
 
   async function clearActiveCorrectionsAttempt(dir: string) {
     return await cycleStatus(dir, {
+      outputRecovery: null,
+      repositoryDeliverySuppressed: null,
+      reviewNonConvergence: null,
       correctionsAttemptId: null,
       directCorrectionsStatus: null,
       directCorrectionsStdout: null,

@@ -4,8 +4,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createRunDriver, projectsWithRuns, runToDrive } from "../dist/cycle/run-driver.js";
+import { latestRunDir } from "../dist/cycle/run-selection.js";
+import { shouldAutoContinuePartialDelivery } from "../dist/cycle/follow-up.js";
 
 const hour = 3600 * 1000;
+
+test("partial continuation respects manual stops and unresolved infrastructure while preserving bounded review follow-ups", () => {
+  const partial = { outputRecovery:{ ok:true, sourcePhase:"implementation_failed", reviewVerification:"complete" } };
+  assert.equal(shouldAutoContinuePartialDelivery(partial),true);
+  for (const patch of [
+    { failureSafeToAutoRetry:false }, { failureHumanRequired:true },
+    { repositoryDelivery: { localOnly: true } },
+    { outputRecovery:{ ...partial.outputRecovery, sourcePhase:"stopped" } },
+    { outputRecovery:{ ...partial.outputRecovery, reviewVerification:"incomplete" } },
+    { pendingDecision:{ status:"pending" } },
+  ]) assert.equal(shouldAutoContinuePartialDelivery({ ...partial, ...patch }),false);
+  assert.equal(shouldAutoContinuePartialDelivery({ failureClass:"review_non_convergence", failureSafeToAutoRetry:false }),true);
+});
 
 test("the run driver reconciles only each project's latest run while it is open and recently active", async (t) => {
   const runsRoot = join(tmpdir(), `development-cycle-run-driver-${process.pid}-${Date.now()}`);
@@ -18,6 +33,7 @@ test("the run driver reconciles only each project's latest run while it is open 
     "stale/stale-20261016120000000-cccccc": { phase: "implementation_launched", updatedAt: "2026-10-16T12:00:00Z" },
     "done/done-20261020100000000-dddddd": { phase: "closed_success", updatedAt: "2026-10-20T17:00:00Z" },
     "human/human-20261020100000000-eeeeee": { phase: "implementation_waiting_human", updatedAt: "2026-10-20T17:00:00Z" },
+    "local/local-20261020100000000-cccccc": { phase: "closed_partial", failureClass: "review_non_convergence", repositoryDelivery: { localOnly: true }, updatedAt: "2026-10-20T17:00:00Z" },
     "partial/partial-20261020100000000-ffffff": { phase: "closed_partial", failureClass: "review_non_convergence", updatedAt: "2026-10-20T17:00:00Z" },
     "continued/continued-20261020100000000-gggggg": { phase: "closed_partial", failureClass: "review_non_convergence", followUpRunId: "continued-x", updatedAt: "2026-10-20T17:00:00Z" },
     // A follow-up linked just before a restart, not yet launched.
@@ -27,15 +43,11 @@ test("the run driver reconciles only each project's latest run while it is open 
   };
   for (const [path, status] of Object.entries(runs)) {
     await mkdir(join(runsRoot, path), { recursive: true });
-    await writeFile(join(runsRoot, path, "status.json"), JSON.stringify(status));
+    await writeFile(join(runsRoot, path, "status.json"), JSON.stringify({ createdAt: status.updatedAt, ...status }));
   }
-  const latestRunDir = async (project) => {
-    const ids = Object.keys(runs).filter((path) => path.startsWith(`${project}/`)).sort();
-    return ids.length ? join(runsRoot, ids.at(-1)) : "";
-  };
   const driven = [];
   for (const project of (await projectsWithRuns(runsRoot)).sort()) {
-    const run = await runToDrive(project, latestRunDir, 24 * hour, now);
+    const run = await runToDrive(project, p => latestRunDir(runsRoot, p), 24 * hour, now);
     if (run) driven.push({ project: run.project, runId: run.runId });
   }
   assert.deepEqual(driven, [

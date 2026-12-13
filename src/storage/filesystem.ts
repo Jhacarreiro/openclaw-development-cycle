@@ -1,7 +1,7 @@
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { idPathCandidates, projectPathCandidates } from "../core/ids.js";
+import { cleanId } from "../core/ids.js";
 import { createEventLogWriter, defaultEventLogPolicy, type EventLogPolicy } from "./event-log.js";
 
 // mkdir-based lock: atomic on POSIX. An owner token (pid:nonce) is written
@@ -46,10 +46,9 @@ export async function acquireLock(lockDir: string, timeoutMs = 5000, renameLock 
       const ownerStat = ownerMatch ? await stat(ownerPath).catch(() => null) : null;
       const lockStat = await stat(lockDir).catch(() => null);
       const ownerPid = ownerMatch ? Number.parseInt(ownerMatch[1] ?? "", 10) : Number.NaN;
-      const ownerlessStale = !ownerMatch && lockStat && Date.now() - lockStat.mtimeMs > staleAfterMs;
       const ownedStale = ownerMatch && ownerStat && Date.now() - ownerStat.mtimeMs > staleAfterMs && !isProcessAlive(ownerPid);
 
-      if (ownerlessStale || ownedStale) {
+      if (ownedStale) {
         const recoveryDir = join(lockDir, ".recovery");
         const recoveryOwnerPath = join(recoveryDir, "owner");
         const recoveryOwnerId = `${process.pid}:${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
@@ -77,13 +76,9 @@ export async function acquireLock(lockDir: string, timeoutMs = 5000, renameLock 
           const trash = `${lockDir}.stale-${process.pid}-${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
           try {
             const still = await readFile(ownerPath, "utf8").catch(() => "");
-            const stillMatch = /^(\d+):(.+)$/.exec(still);
-            const stillPid = stillMatch ? Number.parseInt(stillMatch[1] ?? "", 10) : Number.NaN;
             const currentLockStat = await stat(lockDir).catch(() => null);
             const sameLockInstance = Boolean(lockStat && currentLockStat && lockStat.dev === currentLockStat.dev && lockStat.ino === currentLockStat.ino);
-            const stillOwnerlessStale = !stillMatch && sameLockInstance && Boolean(lockStat && Date.now() - lockStat.mtimeMs > staleAfterMs);
-            const stillOwnedStale = still === observed && stillMatch && sameLockInstance && !isProcessAlive(stillPid);
-            if (stillOwnerlessStale || stillOwnedStale) {
+            if (still === observed && sameLockInstance && !isProcessAlive(ownerPid)) {
               await renameLock(lockDir, trash);
               await rm(trash, { recursive: true, force: true }).catch(() => undefined);
             }
@@ -152,7 +147,7 @@ function existingContainedDir(path: string, root: string): boolean {
   }
 }
 
-function canonicalFallbackPath(runsRoot: string, projectId: string, runId: string): string {
+function canonicalRunPath(runsRoot: string, projectId: string, runId: string): string {
   const projectDir = join(runsRoot, projectId);
   const candidate = join(projectDir, runId);
   try {
@@ -180,20 +175,7 @@ function canonicalFallbackPath(runsRoot: string, projectId: string, runId: strin
 
 export function createFilesystemStore(stateRoot: string, now: () => Date = () => new Date(), eventLogPolicy: EventLogPolicy = defaultEventLogPolicy): FilesystemStore {
   const runsRoot = join(stateRoot, "runs");
-  const runDir = (project: unknown, runId: unknown) => {
-    const projects = projectPathCandidates(project);
-    const runs = idPathCandidates(runId);
-    const canonical = [projects[0]!, runs[0]!] as const;
-    const legacy = [projects[1] ?? projects[0]!, runs[1] ?? runs[0]!] as const;
-    const pairs = canonical[0] === legacy[0] && canonical[1] === legacy[1] ? [canonical] : [canonical, legacy];
-    for (const [projectId, run] of pairs) {
-      const projectDir = join(runsRoot, projectId);
-      const candidate = join(projectDir, run);
-      if (!existingContainedDir(projectDir, runsRoot)) continue;
-      if (existingContainedDir(candidate, runsRoot)) return candidate;
-    }
-    return canonicalFallbackPath(runsRoot, canonical[0], canonical[1]);
-  };
+  const runDir = (project: unknown, runId: unknown) => canonicalRunPath(runsRoot, cleanId(project), cleanId(runId));
 
   const loadJson = async <T extends object = Record<string, unknown>>(path: string): Promise<T> => {
     try {

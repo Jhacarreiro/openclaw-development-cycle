@@ -179,7 +179,7 @@ export function createCouncil(deps: CouncilDeps) {
     const needsCorrections = councilDecision === "revise" || councilDecision === "stop";
     const findings = extractCouncilFindings(synthesis || seatResponses || JSON.stringify(summary || {}));
     const ok = Boolean(summaryPath && (unanimousObjection || (summary?.status === "completed" && !execResult.failed)) && councilDecision !== "unknown");
-    const councilReviewAttempts = Number(status?.councilReviewAttempts ?? (status?.councilReviewSummary || status?.phase === "council_review_failed" ? 1 : 0)) + 1;
+    const councilReviewAttempts = (status.councilReviewAttempts ?? 0) + 1;
     const nextAction = !ok && councilReviewAttempts < 2 ? "Council review was inconclusive; the next reconcile with council review on runs it once more."
       : !ok ? "Resolve the failed or inconclusive council review before acceptance."
       : councilDecision === "stop" ? "Council rejected delivery; inspect findings before requesting corrections."
@@ -281,7 +281,7 @@ export function createCouncil(deps: CouncilDeps) {
     if (adapter !== "octopus" || params.autoRunCouncilReview === false) return null;
     const phase = String(status?.phase || "");
     // An inconclusive review (no summary, a failed run or no verdict) gets one more attempt.
-    const retry = phase === "council_review_failed" && Number(status?.councilReviewAttempts ?? 1) < 2;
+    const retry = phase === "council_review_failed" && status.councilReviewAttempts === 1;
     if (phase !== "external_validation_passed" && !retry) return null;
     if (status?.councilReviewSummary && !retry) return null;
     const council = await runCouncilCodeReview(dir, status, { ...params, [retryInconclusiveCouncil]: retry });

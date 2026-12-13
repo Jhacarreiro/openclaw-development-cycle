@@ -52,26 +52,3 @@ test("a new run records its lifetime and zero counts, and the reader reports the
   assert.deepEqual([run.lifecycle, run.interventionCount, run.correctionRounds, run.endedAt], ["closed", 0, 0, closed.closedAt]);
   assert.equal(run.durationMs, Date.parse(closed.closedAt) - Date.parse(created.createdAt));
 });
-
-test("a run created before tracking keeps counts and start time unavailable", async (t) => {
-  const root = join(tmpdir(), `development-cycle-run-tracking-legacy-${process.pid}-${Date.now()}`);
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const checkout = join(root, "checkout");
-  await mkdir(join(checkout, ".git"), { recursive: true });
-  const tool = await loadTool(root);
-  const project = "run-tracking";
-  const runId = "run-tracking-legacy";
-  const requested = detailsOf(await tool.execute("request", { action: "request_plan", project, runId, projectRoot: checkout }, undefined, undefined));
-  const statusPath = join(requested.dir, "status.json");
-  const { createdAt, interventionAnswerCount, correctionRoundCount, ...legacy } = JSON.parse(await readFile(statusPath, "utf8"));
-  await writeFile(statusPath, JSON.stringify(legacy));
-
-  await closeRun(tool, project, runId, checkout, statusPath);
-  const closed = JSON.parse(await readFile(statusPath, "utf8"));
-  for (const field of ["createdAt", "startedAt", "interventionAnswerCount", "correctionRoundCount"]) assert.equal(closed[field], undefined, field);
-
-  const run = (await readRunIndex(join(root, "state"))).projects[0].runs[0];
-  assert.equal(run.endedAt, closed.closedAt);
-  assert.deepEqual([run.interventionCount, run.correctionRounds, run.durationMs], [null, null, null]);
-  assert.deepEqual([run.unavailable.interventionCount, run.unavailable.correctionRounds, run.unavailable.durationMs], ["not_recorded", "not_recorded", "not_recorded"]);
-});

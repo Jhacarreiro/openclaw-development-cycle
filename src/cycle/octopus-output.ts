@@ -51,15 +51,9 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
     }
     const doc = findingsPath ? await readJsonIfExists(findingsPath) : null;
     const verified = (f: any) => ["confirmed", "false-positive", "needs-debate"].includes(f?.verdict);
-    // Older reports have neither field. Once a verifier declares a state,
-    // pending, unknown or inconsistent results cannot release a continuation.
-    const incomplete = (doc?.verification_status !== undefined && doc.verification_status !== "complete")
-      || Boolean(doc?.error || doc?.warning)
-      || (doc != null && !Array.isArray(doc.findings))
-      || (Array.isArray(doc?.findings) && doc.findings.some((f: any) =>
-        (f?.verdict !== undefined || doc.verification_status === "complete") && !verified(f)));
-    const complete = !incomplete && Array.isArray(doc?.findings) && doc.findings.every(verified);
-    return { findingsPath, doc, incomplete, complete };
+    const complete = Array.isArray(doc?.findings) && doc.findings.every(verified)
+      && !doc.error && !doc.warning && (doc.verification_status === undefined || doc.verification_status === "complete");
+    return { findingsPath, doc, complete };
   }
 
   function verifiedReviewTasks(doc: any) {
@@ -116,7 +110,6 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
       }
       const review = await reviewDocument(String(manifest.reviewFindings || ""));
       // A completion flag alone cannot certify a missing or unverified report.
-      // Older attempts with neither a state nor a report remain unknown.
       const claimed = manifest.reviewVerification;
       const needsReport = claimed === "complete" || Boolean(manifest.reviewFindings);
       const reviewVerification = (needsReport && !review.complete) ||
@@ -241,9 +234,9 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
       blockingCount = Number(last[2]); reported = last[1];
       matched = { name: "octopus_stopped_with_review_findings", pattern: "Correction stalled or retry supervision failed after a review left blocking findings", match: stopped[0].slice(0, 220) };
     }
-    const { findingsPath, doc, incomplete } = await reviewDocument(reported);
-    if (incomplete) return { ok: false, reviewVerification: "incomplete", findingsPath };
-    const remaining = (Array.isArray(doc?.findings) ? doc.findings : [])
+    const { findingsPath, doc, complete } = await reviewDocument(reported);
+    if (!complete) return { ok: false, reviewVerification: "incomplete", findingsPath };
+    const remaining = doc.findings
       .filter((f: any) => String(f?.severity || "") === "normal" && f?.verdict !== "false-positive")
       .map((f: any) => ({
         file: String(f?.file || ""),

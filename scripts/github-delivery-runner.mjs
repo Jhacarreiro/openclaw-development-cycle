@@ -70,7 +70,7 @@ if (req.operation === "status") {
     operation: "status",
     repository,
     branch: existing.branch || null,
-    baseBranch: existing.baseBranch || existing.pullRequest?.baseRefName || null,
+    baseBranch: existing.baseBranch,
     commit: existing.commit || null,
     pullRequest,
     issues: existing.issues || [],
@@ -89,10 +89,6 @@ if (req.operation === "issues") {
     issues.push(JSON.parse(run("gh", ["issue", "view", String(number), "--json", "number,title,body,state,url"])));
   }
   const pullRequest = req.pullRequest ? JSON.parse(run("gh", ["pr", "view", String(req.pullRequest), "--json", "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository"])) : null;
-  if (req.pullRequest && (pullRequest?.number !== req.pullRequest || !pullRequest.url || !pullRequest.headRefOid ||
-      !pullRequest.headRefName || !pullRequest.baseRefName || typeof pullRequest.isCrossRepository !== "boolean")) {
-    throw new Error("delivery_pull_request_identity_incomplete");
-  }
   process.stdout.write(JSON.stringify({ ok: true, operation: "issues", issues, pullRequest }));
   process.exit(0);
 }
@@ -169,9 +165,7 @@ function checkHistory(...range) {
   checkPaths(runRaw("git", ["log", "--root", "-m", "--full-history", "--no-renames",
     "--format=", "--name-only", "-z", ...range, "--"]).split("\0").filter(Boolean));
 }
-// The launch commit may already contain unpublished work. Cover both the
-// attempt and all commits outside origin's tracking refs, including roots
-// when upgrading an old run or working without any local origin references.
+// The branch may already contain unpublished work at launch.
 if (baseline) checkHistory(`${baseline}..${commit}`);
 checkHistory(commit, "--not", "--remotes=origin");
 
@@ -219,7 +213,6 @@ holdPartial(beforePush);
 await pushWithGitHubToken(targetBranch ? `HEAD:refs/heads/${targetBranch}` : branch);
 
 const repository = run("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
-const deliveryNotice = "This PR is the materialized output of the supervised development cycle.";
 const draftNotice = "This draft preserves partial work. The approved scope, validation and review remain to be checked through the residual issues. Continue from this branch; do not treat preservation as validation.";
 let pullRequest = findPullRequest();
 checkFollowUp(pullRequest, true);
@@ -232,7 +225,9 @@ if (!pullRequest || pullRequest.state === "CLOSED") {
       `Classification: ${req.classification}`,
       `Source phase: ${req.sourcePhase}`,
       "",
-      req.classification === "partial" ? draftNotice : deliveryNotice,
+      req.classification === "partial"
+        ? draftNotice
+        : "This PR is the materialized output of the supervised development cycle.",
     ].join("\n"));
     const url = run("gh", [
       "pr", "create",
@@ -354,7 +349,7 @@ if (targetBranch && req.classification === "success") {
   // description or append review notes. Preserve those edits across retries.
   const lines = String(current.body || "").split(/\r?\n/);
   if (lines[0].startsWith("Development-cycle run: ") && lines[1] === "Classification: partial"
-    && lines[2]?.startsWith("Source phase: ") && lines[3] === "" && [draftNotice, deliveryNotice].includes(lines[4])) {
+    && lines[2]?.startsWith("Source phase: ") && lines[3] === "" && lines[4] === draftNotice) {
     lines.splice(0, 5, `Development-cycle run: ${req.runId}`, "Classification: success",
       `Source phase: ${req.sourcePhase}`, "", `Continues partial delivery from ${lines[0].slice("Development-cycle run: ".length)}.`);
   }
@@ -412,7 +407,7 @@ process.stdout.write(JSON.stringify({
   ok: true,
   repository,
   branch: prBranch,
-  baseBranch: pullRequest.baseRefName || req.baseBranch || "main",
+  baseBranch: req.baseBranch,
   commit,
   pullRequest,
   issues,

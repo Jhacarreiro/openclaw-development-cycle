@@ -4,7 +4,7 @@ import { readTextIfExists } from "./files.js";
 import type { createCycleStore } from "./cycle-store.js";
 import type { createPinnedFs } from "./pinned-fs.js";
 import type { createOctopusOutput } from "./octopus-output.js";
-import { matchesDeliveryTarget, originalDeliveryBase, type createRepositoryDelivery } from "./repository-delivery.js";
+import type { createRepositoryDelivery } from "./repository-delivery.js";
 import type { DevelopmentCycleConfig } from "../config.js";
 
 export interface FollowUpDeps {
@@ -117,7 +117,7 @@ export function createFollowUp(deps: FollowUpDeps) {
     // as well as the ones its own delivery opened.
     const issueNumbers = [...new Set([...(source?.followUp?.issues || []), ...(delivery?.issues || [])]
       .map((issue: any) => Number(issue?.number)).filter((n: number) => Number.isInteger(n) && n > 0))];
-    if (!delivery?.ok || !pullRequestNumber || !branch) return { ok: false as const, error: "followup_source_has_no_delivery_pull_request" };
+    if (!delivery?.ok || !pullRequestNumber || !delivery.pullRequest.url || !branch || !delivery.baseBranch || !delivery.commit) return { ok: false as const, error: "followup_source_has_no_delivery_pull_request" };
     // A recheck can produce a task after the draft's issues were created.
     // Later attempts start with the original plan, so keep these tasks in the
     // lineage even when a follow-up stops and all generic issues have closed.
@@ -143,7 +143,7 @@ export function createFollowUp(deps: FollowUpDeps) {
     const clean = await execGit(["status", "--porcelain"], projectRoot);
     if (!head.ok || !clean.ok) return { ok: false as const, error: "followup_delivered_checkout_unreadable" };
     if (clean.stdout.trim()) return { ok: false as const, error: "followup_delivered_checkout_dirty" };
-    if (delivery.commit && head.stdout.trim() !== delivery.commit) {
+    if (head.stdout.trim() !== delivery.commit) {
       return { ok: false as const, error: "followup_delivered_checkout_moved" };
     }
 
@@ -151,12 +151,8 @@ export function createFollowUp(deps: FollowUpDeps) {
     if (!state?.ok) return { ok: false as const, error: "followup_issue_lookup_failed", detail: state?.error || null };
     const pullRequest = state.pullRequest || {};
     if (pullRequest.state !== "OPEN") return { ok: false as const, error: "followup_pull_request_not_open", pullRequest };
-    let deliveredBase = delivery.baseBranch || delivery.pullRequest.baseRefName;
-    if (!deliveredBase && pullRequest.baseRefName) {
-      deliveredBase = await originalDeliveryBase(deps, project, source.followUp?.rootRunId || sourceRunId, delivery);
-      if (!deliveredBase) return { ok: false as const, error: "followup_original_base_unavailable" };
-    }
-    if (!matchesDeliveryTarget(delivery, pullRequest, deliveredBase)) {
+    if (pullRequest.number !== pullRequestNumber || pullRequest.url !== delivery.pullRequest.url ||
+        pullRequest.headRefName !== branch || pullRequest.baseRefName !== delivery.baseBranch || pullRequest.isCrossRepository !== false) {
       return { ok: false as const, error: "followup_pull_request_mismatch", pullRequest };
     }
     if (String(pullRequest.headRefOid || "") !== head.stdout.trim()) {
@@ -168,7 +164,7 @@ export function createFollowUp(deps: FollowUpDeps) {
     const originalPlan = await readTextIfExists(String(source?.followUp?.originalPlan || source?.plan || join(sourceDir, "implementation_plan.md")));
     const planText = buildFollowUpPlan({
       sourceRunId,
-      pullRequestUrl: String(pullRequest.url || delivery.pullRequest.url || ""),
+      pullRequestUrl: pullRequest.url,
       branch,
       projectRoot,
       projectWikiPath: String(source?.projectWikiPath || ""),
@@ -188,9 +184,9 @@ export function createFollowUp(deps: FollowUpDeps) {
         rootRunId: String(source?.followUp?.rootRunId || sourceRunId),
         generation,
         branch,
-        ...(deliveredBase ? { baseBranch: String(deliveredBase) } : {}),
+        baseBranch: delivery.baseBranch,
         commit: head.stdout.trim(),
-        pullRequest: { number: pullRequestNumber, url: String(pullRequest.url || "") },
+        pullRequest: { number: pullRequestNumber, url: pullRequest.url },
         ...(verificationTasks.length ? { verificationTasks } : {}),
         issues: issues.map((issue: any) => ({ number: issue.number, title: issue.title, url: issue.url })),
         originalPlan: String(source?.followUp?.originalPlan || source?.plan || join(sourceDir, "implementation_plan.md")),

@@ -13,7 +13,6 @@ import type { DevelopmentCycleConfig } from "../config.js";
 
 export interface RepositoryDeliveryDeps {
   repositoryDeliveryConfig: DevelopmentCycleConfig["repositoryDelivery"];
-  cycleDir: ReturnType<typeof createCycleStore>["cycleDir"];
   loadJson: ReturnType<typeof createCycleStore>["loadJson"];
   saveJson: ReturnType<typeof createCycleStore>["saveJson"];
   cycleStatus: ReturnType<typeof createCycleStore>["cycleStatus"];
@@ -24,37 +23,6 @@ export interface RepositoryDeliveryDeps {
   repositoryDeliveryMissingRequiredOutput: ReturnType<typeof createOctopusOutput>["repositoryDeliveryMissingRequiredOutput"];
   resolveOctopusAttemptOutput: ReturnType<typeof createOctopusOutput>["resolveOctopusAttemptOutput"];
   inventoryPreservedOctopusOutput: ReturnType<typeof createOctopusOutput>["inventoryPreservedOctopusOutput"];
-}
-
-// Both rechecking a held draft and starting its continuation must use the
-// same adapter contract. The GitHub adapter requires all three branch fields.
-// Earlier custom adapters can supply just the PR number, URL, state and head.
-export function matchesDeliveryTarget(delivery: any, live: any, base: string | null) {
-  return live?.number === Number(delivery.pullRequest.number)
-    && (!delivery.pullRequest.url || live.url === delivery.pullRequest.url)
-    && (live.headRefName === undefined || live.headRefName === delivery.branch)
-    && (live.baseRefName === undefined || live.baseRefName === base)
-    && (live.isCrossRepository === undefined || live.isCrossRepository === false);
-}
-
-// Pre-upgrade follow-ups saved the PR and commit but only the first
-// publication request recorded the base. Later generations could already
-// have used a different default, so recover it from the root of the chain.
-export async function originalDeliveryBase(
-  deps: Pick<RepositoryDeliveryDeps, "cycleDir" | "loadJson">, project: string, rootRunId: string, target: any,
-) {
-  if (!rootRunId || !target?.pullRequest?.number || !target.pullRequest.url) return null;
-  const dir = deps.cycleDir(project, rootRunId);
-  const root = await deps.loadJson<any>(join(dir, "status.json"));
-  const delivery = root.repositoryDelivery;
-  if (!delivery?.ok || delivery.branch !== target.branch || delivery.pullRequest?.number !== target.pullRequest.number
-      || delivery.pullRequest.url !== target.pullRequest.url) return null;
-  const recorded = delivery.baseBranch || delivery.pullRequest.baseRefName;
-  if (recorded) return String(recorded);
-  const request = await deps.loadJson(join(dir, "repository_delivery_request.json"));
-  if (request.project !== project || request.runId !== rootRunId || request.operation !== "publish"
-      || request.classification !== "partial" || typeof request.baseBranch !== "string") return null;
-  return request.baseBranch.trim() || null;
 }
 
 export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
@@ -78,12 +46,6 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     });
   }
 
-  async function preservedDeliveryBase(status: any) {
-    const delivery = status.repositoryDelivery;
-    return delivery.baseBranch || delivery.pullRequest.baseRefName || status.followUp?.baseBranch
-      || originalDeliveryBase(deps, status.project, status.followUp?.rootRunId || status.runId, delivery);
-  }
-
   // A refresh can only release a continuation hold. It never certifies the
   // product or authorizes a new implementation.
   async function recheckVerification(dir: string, status: any) {
@@ -104,9 +66,9 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     }
     const live = await readRepositoryFollowUps(dir, status.outputPath, [], delivery.pullRequest.number);
     const pr = live?.pullRequest;
-    const deliveredBase = await preservedDeliveryBase(status);
-    if (!deliveredBase || !live?.ok || pr?.state !== "OPEN" || !delivery.pullRequest.url ||
-        !matchesDeliveryTarget(delivery, pr, deliveredBase) || pr.headRefOid !== current.head) {
+    if (!live?.ok || pr?.state !== "OPEN" || pr.number !== delivery.pullRequest.number ||
+        !delivery.pullRequest.url || pr.url !== delivery.pullRequest.url || pr.headRefName !== delivery.branch ||
+        !delivery.baseBranch || pr.baseRefName !== delivery.baseBranch || pr.isCrossRepository !== false || pr.headRefOid !== current.head) {
       return { ok: false, error: "verification_recheck_pull_request_changed" };
     }
     // Draft issues were necessarily generic while the verifier was pending.
@@ -146,18 +108,12 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       return { ok: false, error: "octopus_output_path_changed", previousOutputPath, revalidatedOutputPath: outputHandoff.outputPath };
     }
 
-    let previousDelivery = status.phase === "closed_partial" ? status.repositoryDelivery : null;
-    if (previousDelivery && !previousDelivery.localOnly && (!previousDelivery.ok || !previousDelivery.branch ||
+    const previousDelivery = status.phase === "closed_partial" ? status.repositoryDelivery : null;
+    if (previousDelivery && !previousDelivery.localOnly && (!previousDelivery.ok || !previousDelivery.branch || !previousDelivery.baseBranch ||
         !previousDelivery.pullRequest?.number || !previousDelivery.pullRequest.url || !previousDelivery.commit)) {
       return { ok: false, error: "review_resume_delivery_identity_missing" };
     }
     if (status.followUpRunId) return { ok: false, error: "followup_already_started" };
-    if (previousDelivery && !previousDelivery.localOnly) {
-      // Preserve the original request's base before clearing repositoryDelivery.
-      const baseBranch = await preservedDeliveryBase(status);
-      if (!baseBranch) return { ok: false, error: "followup_original_base_unavailable" };
-      previousDelivery = { ...previousDelivery, baseBranch };
-    }
     const recoveredAt = new Date().toISOString();
     const recoveryPath = join(dir, "review_infrastructure_recovery.json");
     const recovery = {
@@ -281,14 +237,9 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     const resultPath = join(dir, "repository_delivery.json");
     const resume = status?.resumedDelivery;
     const target = resume?.branch ? { ...resume,
-      baseBranch: resume.baseBranch || resume.pullRequest?.baseRefName || status?.followUp?.baseBranch,
       issues: [...(status?.followUp?.issues || []), ...(resume.issues || [])],
     } : status?.followUp;
-    let targetBase = target?.baseBranch;
-    if (target?.branch && !targetBase && operation === "publish" && classification !== "invalid" && repositoryDeliveryConfig.enabled) {
-      targetBase = await originalDeliveryBase(deps, project, target.rootRunId || target.fromRunId, target);
-      if (!targetBase) return { ok: false, classification, error: "followup_original_base_unavailable" };
-    }
+    if (target && !target.baseBranch) return { ok: false, classification, error: "followup_target_missing" };
     const request = {
       schemaVersion: 1,
       operation,
@@ -304,7 +255,7 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       preservedBaseline: status?.outputRecovery?.ok ? status.outputRecovery.baseline
         : status?.implementationAdapter === "command" ? status.commandBaseline || null
         : status?.implementationOutputHandoff?.sourceCommit || null,
-      baseBranch: String(targetBase || params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch || "main"),
+      baseBranch: String(target ? target.baseBranch : params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch),
       // A decision the implementation left for a person keeps the PR open for them to merge after answering.
       autoMerge: operation !== "status" && classification === "success" && repositoryDeliveryConfig.autoMergeSuccessful && status?.pendingDecision?.status !== "pending",
       pendingDecisions: status?.pendingDecision?.status === "pending"

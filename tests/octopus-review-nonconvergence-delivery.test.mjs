@@ -92,9 +92,9 @@ async function reconcileFailedOctopusRun(t, stderrLines, { corrections = false, 
   }, null, 2));
   const findingsPath = join(manifestDir, "review-findings-1-octopus-tangle-review-marker.test.json");
   await writeFile(findingsPath, JSON.stringify({ verification_status: verification, findings: findings || [
-    { file: "src/workflow.ts", line: 370, severity: "normal", category: "auth", title: "Publish never checks the hash-bound approval", detail: "Compare the approval hash before posting." },
-    { file: "src/db.ts", line: 12, severity: "normal", category: "data-exposure", title: "Database files are created without O_NOFOLLOW", detail: "" },
-    { file: "src/cli.ts", line: 5, severity: "nit", category: "usability", title: "Option values that begin with -- are rejected", detail: "" },
+    { file: "src/workflow.ts", line: 370, severity: "normal", verdict: "confirmed", category: "auth", title: "Publish never checks the hash-bound approval", detail: "Compare the approval hash before posting." },
+    { file: "src/db.ts", line: 12, severity: "normal", verdict: "confirmed", category: "data-exposure", title: "Database files are created without O_NOFOLLOW", detail: "" },
+    { file: "src/cli.ts", line: 5, severity: "nit", verdict: "confirmed", category: "usability", title: "Option values that begin with -- are rejected", detail: "" },
   ] }));
   const session = JSON.parse(await readFile(launched.directImplementationStatus, "utf8"));
   await writeFile(session.stderrPath, [...stderrLines(findingsPath), ""].join("\n"));

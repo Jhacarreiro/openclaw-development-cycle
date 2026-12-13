@@ -128,46 +128,6 @@ A command adapter can wrap:
 
 Keep adapter-specific authentication, provider selection, and sandbox policy outside the control-plane core.
 
-## Repository delivery adapters and continuations
-
-The delivery command is independent of the implementation command. It accepts a
-JSON request path. A partial publication returns `ok`, `branch`, `commit`,
-`pullRequest` and `issues`. Keep the original PR number, URL and delivery
-commit available across retries.
-
-When `operation` is `issues`, read the current PR by number and the listed
-issue numbers. The following response shape remains valid for custom adapters.
-Use the full commit ID in `headRefOid`.
-
-```json
-{
-  "ok": true,
-  "operation": "issues",
-  "pullRequest": {
-    "number": 7,
-    "url": "https://example.invalid/pull/7",
-    "state": "OPEN",
-    "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  },
-  "issues": [
-    { "number": 11, "state": "OPEN", "title": "Finish the guide", "body": "Document the remaining options." }
-  ]
-}
-```
-
-The core compares the PR number and URL with the original delivery and checks
-the live head against the clean checkout. Custom adapters may also return
-`headRefName`, `baseRefName` and `isCrossRepository`. Supplied fields must agree
-with the recorded target. The bundled GitHub adapter requires all three fields.
-A custom adapter that omits them is responsible for checking branch identity
-and repository ownership before writing.
-
-The continuation publication request includes `targetBranch`,
-`targetPullRequest`, `targetCommit`, `baseBranch` and `closesIssues`. Recheck
-the target before pushing and before marking the PR ready. For older
-continuations, the cycle recovers the base from the first publication request
-for the same PR. Restore the original record if that check fails.
-
 ## Security guidance
 
 - use an absolute executable path;

@@ -635,11 +635,9 @@ Create or validate the implementation plan only. Do not implement. The plan must
       return { ok: false, error: "missing_implementation_plan", project, runId, dir, expected: join(dir, "implementation_plan.md") };
     }
     const adapter = String(params.implementationAdapter || status.implementationAdapter || implementationConfig.adapter);
-    // Keep the first command baseline across interventions, retries and
-    // corrections. An upgraded run has no trusted pre-launch snapshot.
-    const captureBaseline = adapter === "command" && status.commandBaseline === undefined;
-    const first = !status.implementationAttemptId && !status.implementationSessionId && !status.startedAt;
-    const head = captureBaseline && first && pinnedProjectRoot
+    // Keep the first command baseline across retries and corrections.
+    const captureBaseline = adapter === "command" && !status.commandBaseline;
+    const head = captureBaseline && pinnedProjectRoot
       ? await execGit(["rev-parse", "--verify", "HEAD"], pinnedProjectRoot.procPath) : null;
     await pinnedProjectWiki?.handle.close().catch(() => null);
     await pinnedProjectRoot?.handle.close().catch(() => null);

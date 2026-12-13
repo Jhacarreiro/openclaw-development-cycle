@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
-import { access, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -32,7 +32,7 @@ function planText(projectRoot, wikiPath) {
   ].join("\n");
 }
 
-async function setup(t, label, pluginPath = "../dist/index.js", adapter = "octopus") {
+async function setup(t, label, adapter = "octopus") {
   const root = join(tmpdir(), `development-cycle-octopus-failure-${label}-${process.pid}-${Date.now()}`);
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -66,8 +66,8 @@ async function setup(t, label, pluginPath = "../dist/index.js", adapter = "octop
 
   const command = join(root, "implementation.sh");
   if (adapter === "command") {
-    await git(checkout, "switch", "-c", "feat/upgrade");
-    await writeFile(command, '#!/bin/sh\necho "work from the stable release" > partial.txt\nexit 8\n', { mode: 0o755 });
+    await git(checkout, "switch", "-c", "feat/delivery");
+    await writeFile(command, '#!/bin/sh\necho "work in progress" > partial.txt\nexit 8\n', { mode: 0o755 });
   }
   Object.assign(process.env, {
     DEVELOPMENT_CYCLE_IMPLEMENTATION_COMMAND: command,
@@ -85,7 +85,7 @@ async function setup(t, label, pluginPath = "../dist/index.js", adapter = "octop
     DEVELOPMENT_CYCLE_RUNNER_SUPERVISOR_SOCKET: join(root, "runner-supervisor.sock"),
   });
 
-  const { default: plugin } = await import(`${pluginPath}?octopus-failure-delivery=${label}-${Date.now()}-${Math.random()}`);
+  const { default: plugin } = await import(`${process.env.DEVELOPMENT_CYCLE_TEST_PLUGIN || "../dist/index.js"}?octopus-failure-delivery=${label}-${Date.now()}-${Math.random()}`);
   let tool;
   plugin.register({ pluginConfig: {}, registerTool(v) { tool = v; } });
   const params = { project, runId, projectRoot: checkout, projectWikiPath };
@@ -259,7 +259,7 @@ test("application rate-limit review prose cannot cancel progress; incomplete rev
 
 // A local repository adapter commits the draft and reports the same PR on
 // publication, verification refresh and issue lookup.
-async function useDraftAdapter(ctx, issueState = "OPEN", existingBranch = "", base = "main", legacy = false) {
+async function useDraftAdapter(ctx, issueState = "OPEN", existingBranch = "", base = "main") {
   await writeFile(join(ctx.root, "delivery-runner.sh"), `#!/usr/bin/env node
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
@@ -272,15 +272,14 @@ if (req.operation !== "issues" && git("status", "--porcelain")) {
 }
 const commit = git("rev-parse", "HEAD");
 const branch = ${JSON.stringify(existingBranch)} || git("branch", "--show-current");
-const refs = ${legacy} ? {} : { headRefName:branch, baseRefName:${JSON.stringify(base)} };
-const pullRequest = { number:7, url:"https://example.invalid/pull/7", state:"OPEN", headRefOid:commit, ...refs };
+const pullRequest = { number:7, url:"https://example.invalid/pull/7", state:"OPEN", headRefOid:commit, headRefName:branch, baseRefName:${JSON.stringify(base)}, isCrossRepository:false };
 const issues = [{number:11,title:"Finish review",body:"Review remaining work",url:"https://example.invalid/issues/11",state:${JSON.stringify(issueState)}}];
-process.stdout.write(JSON.stringify({ok:true, commit, branch, pullRequest, issues}));
+process.stdout.write(JSON.stringify({ok:true, commit, branch, baseBranch:pullRequest.baseRefName, pullRequest, issues}));
 `);
 }
 
 test("an interrupted command session requests a real continuation issue without publishing runner output", async t => {
-  const ctx = await setup(t, "command-task", process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN, "command");
+  const ctx = await setup(t, "command-task", "command");
   await useDraftAdapter(ctx);
   const baseline = await git(ctx.checkout, "rev-parse", "HEAD");
   await git(ctx.checkout, "commit", "--allow-empty", "-m", "in-progress command work");
@@ -320,7 +319,7 @@ async function checkContinuation(t, label, partial, continued) {
 }
 
 test("recheck requires a complete verifier document bound to the preserved attempt and PR", async t => {
-  const ctx = await setup(t,"verification-refresh", process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN);
+  const ctx = await setup(t,"verification-refresh");
   await useDraftAdapter(ctx);
   const { outputPath } = await preservedAttempt(ctx,{ reviewVerification:"incomplete" });
   await stoppedState(ctx);
@@ -342,21 +341,11 @@ test("recheck requires a complete verifier document bound to the preserved attem
   await useDraftAdapter(ctx, "OPEN", "", "changed-base");
   assert.equal((await invoke()).error, "verification_recheck_pull_request_changed");
   await useDraftAdapter(ctx);
-  // A pre-upgrade publisher saved the requested base only in the initial request.
-  const legacy = structuredClone(partial.status);
-  delete legacy.repositoryDelivery.pullRequest.baseRefName;
-  await writeFile(join(ctx.launched.dir, "status.json"), JSON.stringify(legacy));
-  await useDraftAdapter(ctx, "OPEN", "", "changed-base");
-  assert.equal((await invoke()).error, "verification_recheck_pull_request_changed");
-  // A legacy adapter returns the recorded PR number, URL and head OID.
-  await useDraftAdapter(ctx, "OPEN", "", "main", true);
+  await useDraftAdapter(ctx);
   const restored = await invoke();
   assert.equal(restored.ok,true,JSON.stringify(restored));
   assert.equal(restored.status.phase,"closed_partial");
   assert.equal(restored.status.outputRecovery.reviewVerification,"complete");
-  const refreshed = JSON.parse(await readFile(join(ctx.launched.dir, "verification_recheck.json"), "utf8"));
-  assert.equal(refreshed.pullRequest.headRefName, undefined);
-  assert.equal(refreshed.pullRequest.headRefOid, partial.status.repositoryDelivery.commit);
   assert.equal(restored.status.validationEvidence,null);
   await rm(findings); // only the frozen recheck can supply these tasks now
   await useDraftAdapter(ctx, "CLOSED");
@@ -388,10 +377,8 @@ test("recheck requires a complete verifier document bound to the preserved attem
 });
 
 test("resuming a published review failure validates and completes the same draft by default", async t => {
-  const ctx = await setup(t,"draft-resume", process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN);
-  // Exercise an older delivery adapter that omitted the PR base.
-  ctx.params.repositoryBaseBranch = "release";
-  await useDraftAdapter(ctx, "OPEN", "", null);
+  const ctx = await setup(t,"draft-resume");
+  await useDraftAdapter(ctx);
   await preservedAttempt(ctx);
   const session = JSON.parse(await readFile(ctx.launched.directImplementationStatus,"utf8"));
   await writeFile(session.stdoutPath,"Contextual code review\nNo changes found to review\nThis is NOT a clean review\n");
@@ -400,12 +387,9 @@ test("resuming a published review failure validates and completes the same draft
   assert.equal(partial.status.phase,"closed_partial");
   assert.equal(partial.status.repositoryDelivery.classification,"partial");
   const invoke = async (action,extra={}) => detailsOf(await ctx.tool.execute(action,{ action, ...ctx.params, ...extra }));
-  delete ctx.params.repositoryBaseBranch;
-  await useDraftAdapter(ctx, "OPEN", "", "release");
   const resumed = await invoke("resume_finalization");
   assert.equal(resumed.ok,true,JSON.stringify(resumed));
   assert.equal(resumed.status.resumedDelivery.pullRequest.number,7);
-  assert.equal(resumed.status.resumedDelivery.baseBranch, "release");
   assert.equal((await invoke("request_final_validation")).error,"mechanical_validation_required");
   assert.equal((await invoke("run_final_validation")).ok,true);
   assert.equal((await invoke("request_final_validation")).ok,true);
@@ -414,154 +398,11 @@ test("resuming a published review failure validates and completes the same draft
   const request = JSON.parse(await readFile(ctx.deliveryMarker,"utf8"));
   assert.equal(request.classification,"success");
   assert.equal(request.targetPullRequest.number,7);
-  assert.equal(request.baseBranch, "release");
+  assert.equal(request.baseBranch, partial.status.repositoryDelivery.baseBranch);
   assert.equal(request.targetCommit,partial.status.repositoryDelivery.commit);
   assert.equal(request.targetBranch,partial.status.repositoryDelivery.branch);
   assert.deepEqual(request.closesIssues,[11]);
 });
-
-// Set this to a built plugin entry point from before recovery support.
-// The prior plugin writes real state. Only the external processes and PR are fixtures.
-if (process.env.DEVELOPMENT_CYCLE_TEST_PREVIOUS_PLUGIN) {
-  test("a previously launched interrupted run survives an upgrade, verification and continuation on its draft", async t => {
-    const ctx = await setup(t, "previous-plugin", process.env.DEVELOPMENT_CYCLE_TEST_PREVIOUS_PLUGIN);
-    const attempt = ctx.launched.implementationAttemptId;
-    assert.ok(attempt, "This upgrade fixture requires the prior plugin's persisted Octopus attempt ID");
-    await useDraftAdapter(ctx);
-    const { outputPath } = await preservedAttempt(ctx);
-    const manifestPath = join(ctx.home, ".claude-octopus", "results", `.tangle-${attempt}-git.json`);
-    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-    const findings = join(ctx.home, ".claude-octopus", "results", "pending-review.json");
-    await writeFile(manifestPath, JSON.stringify({ ...manifest, reviewVerification: "complete", reviewFindings: findings }));
-    await writeFile(findings, JSON.stringify({ verification_status: "pending", findings: [] }));
-    await forceNonZero(ctx.launched);
-    const statusPath = join(ctx.launched.dir, "status.json");
-    const previous = await readFile(statusPath, "utf8");
-    const { default: plugin } = await import(`${process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN || "../dist/index.js"}?upgrade=${Date.now()}`);
-    plugin.register({ pluginConfig: {}, registerTool(v) { ctx.tool = v; } });
-    const invoke = async (action, params = ctx.params) => detailsOf(await ctx.tool.execute(action, { action, ...params }));
-    assert.equal((await invoke("status")).status.implementationAttemptId, attempt);
-    assert.equal(await readFile(statusPath, "utf8"), previous);
-    const partial = await reconcile(ctx);
-    assert.equal(partial.status.phase, "closed_partial");
-    assert.equal(partial.status.outputRecovery.reviewVerification, "incomplete");
-    assert.equal(partial.status.repositoryDelivery.pullRequest.number, 7);
-    assert.equal(await readFile(join(outputPath, "partial.txt"), "utf8"), "preserve completed work\n");
-    const followup = { project: ctx.project, fromRunId: ctx.runId };
-    assert.equal((await invoke("start_followup", followup)).error, "followup_verification_incomplete");
-    assert.equal((await invoke("recheck_verification")).error, "followup_verification_incomplete");
-    await writeFile(findings, JSON.stringify(completedReport));
-    const released = await invoke("recheck_verification");
-    assert.equal(released.ok, true, released.error);
-    assert.equal(released.status.validationEvidence, null);
-    assert.equal((await reconcile(ctx)).automaticFollowUp, null);
-    const next = await invoke("start_followup", followup);
-    assert.equal(next.ok, true, next.error);
-    assert.equal(next.followUp.pullRequest.number, 7);
-    assert.equal(next.followUp.commit, partial.status.repositoryDelivery.commit);
-    assert.equal(next.followUp.issues[0].number, 11);
-    await checkContinuation(t, "pre-PR main", partial, next);
-    assert.equal((await invoke("start_followup", followup)).error, "followup_already_started");
-  });
-}
-
-if (process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN) {
-  async function upgrade(ctx) {
-    const { default: plugin } = await import(`${process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN || "../dist/index.js"}?stable=${Date.now()}`);
-    plugin.register({ pluginConfig: {}, registerTool(v) { ctx.tool = v; } });
-    return async (action, params = ctx.params) => detailsOf(await ctx.tool.execute(action, { action, ...params }));
-  }
-
-  test("v0.2.1 interrupted command delivery preserves its files, settings and original plan through continuation", async t => {
-    const ctx = await setup(t, "stable-command", process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN, "command");
-    await useDraftAdapter(ctx);
-    const session = JSON.parse(await readFile(ctx.launched.directImplementationStatus, "utf8"));
-    const exit = await new Promise((resolveExit, reject) => {
-      const child = spawn(session.runnerPath, [], { detached: true, stdio: "ignore", timeout: 10000 });
-      child.once("error", reject);
-      child.once("close", resolveExit);
-    });
-    assert.equal(exit, 8);
-    const path = join(ctx.launched.dir, "status.json");
-    const previous = await readFile(path, "utf8");
-    const original = JSON.parse(previous);
-    const plan = await readFile(original.plan, "utf8");
-    const invoke = await upgrade(ctx);
-    for (const params of [{ project: ctx.project }, ctx.params]) {
-      const loaded = await invoke("status", params);
-      assert.equal(loaded.runId, ctx.runId);
-      assert.deepEqual(loaded.status, original);
-      assert.equal(await readFile(path, "utf8"), previous);
-    }
-    const partial = await reconcile(ctx);
-    assert.equal(partial.status.phase, "closed_partial", partial.status.nextAction);
-    assert.equal(partial.status.projectRoot, ctx.checkout);
-    assert.equal(partial.status.projectWikiPath, ctx.projectWikiPath);
-    assert.equal(partial.status.implementationAdapter, "command");
-    assert.equal(partial.status.repositoryDelivery.branch, "feat/upgrade");
-    assert.equal(partial.status.repositoryDelivery.classification, "partial");
-    assert.equal(await git(ctx.checkout, "show", "HEAD:partial.txt"), "work from the stable release");
-    const request = JSON.parse(await readFile(ctx.deliveryMarker, "utf8"));
-    assert.equal(request.draft, true);
-    assert.equal(request.autoMerge, false);
-    assert.equal(request.findings.length, 1);
-    assert.match(request.findings[0], /preserved branch.*validation checks/);
-    const followup = await invoke("start_followup", { project: ctx.project, fromRunId: ctx.runId });
-    assert.equal(followup.ok, true, followup.error);
-    assert.equal(followup.implementationAdapter, "command");
-    assert.equal(followup.followUp.commit, partial.status.repositoryDelivery.commit);
-    assert.equal(followup.followUp.pullRequest.number, 7);
-    assert.equal(followup.followUp.issues[0].number, 11);
-    assert.equal(await readFile(followup.followUp.originalPlan, "utf8"), plan);
-    const continued = await invoke("status", { project: ctx.project, runId: followup.runId });
-    assert.equal(continued.status.projectWikiPath, ctx.projectWikiPath);
-    assert.equal(continued.status.projectRoot, ctx.checkout);
-    assert.equal((await invoke("status")).status.followUpRunId, followup.runId);
-    t.diagnostic(JSON.stringify({ origin: "v0.2.1 command", exit, phase: partial.status.phase,
-      adapter: continued.status.implementationAdapter, branch: partial.status.repositoryDelivery.branch,
-      preservedFile: await git(ctx.checkout, "show", "HEAD:partial.txt"),
-      draft: request.draft, pullRequest: followup.followUp.pullRequest.number, issue: followup.followUp.issues[0].number,
-      planUnchanged: plan === await readFile(followup.followUp.originalPlan, "utf8"), continuation: continued.status.phase }));
-  });
-
-  test("v0.2.1 Octopus sessions without attempt IDs never borrow a later worktree", async t => {
-    const ctx = await setup(t, "stable-octopus", process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN);
-    assert.equal(ctx.launched.implementationAttemptId, undefined);
-    await preservedAttempt(ctx, { attemptId: "unrelated" });
-    await forceNonZero(ctx.launched);
-    const invoke = await upgrade(ctx);
-    const held = await reconcile(ctx);
-    assert.equal(held.status.outputRecovery.error, "octopus_attempt_id_missing");
-    assert.equal(held.status.phase, "implementation_failed");
-    assert.equal(held.automaticRepositoryDelivery, null);
-    await assert.rejects(access(ctx.deliveryMarker));
-    // An explicitly authorized new attempt in the same run has a verifiable
-    // identity. The original plan and settings remain those of the old run.
-    await useDraftAdapter(ctx);
-    const originalPlan = await readFile(held.status.plan, "utf8");
-    ctx.launched = await invoke("start_implementation");
-    assert.equal(ctx.launched.ok, true, ctx.launched.error);
-    assert.ok(ctx.launched.implementationAttemptId);
-    await preservedAttempt(ctx, { reviewVerification: "incomplete" });
-    await forceNonZero(ctx.launched);
-    const partial = await reconcile(ctx);
-    assert.equal(partial.status.phase, "closed_partial");
-    assert.equal(partial.status.outputRecovery.attemptId, ctx.launched.implementationAttemptId);
-    assert.equal((await invoke("recheck_verification")).error, "followup_verification_incomplete");
-    const manifestPath = partial.status.implementationOutputHandoff.manifestPath;
-    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-    const findings = join(ctx.home, ".claude-octopus", "results", "verified.json");
-    await writeFile(findings, JSON.stringify(completedReport));
-    await writeFile(manifestPath, JSON.stringify({ ...manifest, reviewVerification: "complete", reviewFindings: findings }));
-    assert.equal((await invoke("recheck_verification")).ok, true);
-    const followup = await invoke("start_followup", { project: ctx.project, fromRunId: ctx.runId });
-    assert.equal(followup.ok, true, followup.error);
-    assert.equal(followup.followUp.pullRequest.number, 7);
-    assert.equal(followup.followUp.commit, partial.status.repositoryDelivery.commit);
-    assert.equal(await readFile(followup.followUp.originalPlan, "utf8"), originalPlan);
-    await checkContinuation(t, "v0.2.1 Octopus plus explicit retry", partial, followup);
-  });
-}
 
 test("initial stopped delivery uses the completed verifier report even before a correction summary exists", async t => {
   const ctx = await setup(t, "verified-before-stop");
@@ -583,9 +424,9 @@ test("initial stopped delivery uses the completed verifier report even before a 
   t.diagnostic(JSON.stringify({ origin: "completed before stop", phase: status.phase, draft: request.draft, issuesRequested: request.findings }));
 });
 
-for (const kind of ["absent path", "missing report", "legacy findings", "partial verdicts", "invalid state"]) {
+for (const kind of ["absent path", "missing report", "partial verdicts", "invalid state"]) {
   test(`a complete manifest needs verified evidence before continuation (${kind})`, async t => {
-    const ctx = await setup(t, "evidence-hold", process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN);
+    const ctx = await setup(t, "evidence-hold");
     await useDraftAdapter(ctx);
     await preservedAttempt(ctx, { reviewVerification: "complete" });
     const results = join(ctx.home, ".claude-octopus", "results");
@@ -595,10 +436,9 @@ for (const kind of ["absent path", "missing report", "legacy findings", "partial
     if (kind !== "absent path") manifest.reviewFindings = report;
     if (kind === "invalid state") manifest.reviewVerification = "failed";
     await writeFile(path, JSON.stringify(manifest));
-    if (kind === "legacy findings" || kind === "partial verdicts") {
+    if (kind === "partial verdicts") {
       const unverified = { severity: "normal", title: "Not verified" };
-      await writeFile(report, JSON.stringify({ findings: kind === "partial verdicts"
-        ? [completedReport.findings[0], unverified] : [unverified] }));
+      await writeFile(report, JSON.stringify({ findings: [completedReport.findings[0], unverified] }));
     } else if (kind === "invalid state") await writeFile(report, JSON.stringify(completedReport));
     await forceNonZero(ctx.launched);
     const partial = await reconcile(ctx);
@@ -622,7 +462,7 @@ for (const kind of ["absent path", "missing report", "legacy findings", "partial
 }
 
 test("two requests to continue one preserved draft can launch only one implementation", async t => {
-  const ctx = await setup(t, "one-continuation", process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN);
+  const ctx = await setup(t, "one-continuation");
   await useDraftAdapter(ctx);
   await preservedAttempt(ctx);
   await stoppedState(ctx);

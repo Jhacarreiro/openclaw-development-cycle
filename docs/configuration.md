@@ -91,15 +91,30 @@ success cannot upgrade a failed attempt. Invalid output stays unpublished.
 For a published success, `reconcile` reads the PR status and changes
 `delivery_published` to `merged` once GitHub confirms the merge.
 
-The bundled `scripts/github-delivery-runner.mjs` is a GitHub adapter. It refuses direct publication from `main`/`master`, runs `git diff --check`, refuses changed paths that look like credentials/auth/tokens/secrets/`.env`, commits coherent changes, pushes the current branch, opens a normal PR, de-duplicates exact-title follow-up issues, and uses GitHub auto-merge for successful runs.
+### GitHub delivery
 
-Example:
+The bundled `scripts/github-delivery-runner.mjs` requires Git, the GitHub CLI
+and an `origin` remote for the intended repository. Supply `GH_TOKEN` through
+the trusted runtime. Use a feature branch. The adapter refuses publication
+from `main` and `master`, runs `git diff --check` and checks file names in
+the working tree and the history selected for publication.
+
+Before updating an existing partial PR, the publisher confirms its draft
+state and disables any queued automatic merge. A failed or ambiguous PR
+lookup stops publication. Check GitHub access and the recorded PR, branch,
+base and commit before retrying. A successful continuation marks the same
+draft ready for review and links the issues it resolves for closure on merge.
+
+The example below enables publication and leaves merging to a reviewer.
+Set `DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_AUTO_MERGE_SUCCESSFUL` to
+`true` to request automatic merge for eligible successful deliveries.
+The follow-up setting controls whether to start another implementation.
 
 ```bash
 export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_ENABLED=true
 export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_COMMAND=node
 export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_ARGS_JSON='["/opt/openclaw-development-cycle/scripts/github-delivery-runner.mjs"]'
-export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_AUTO_MERGE_SUCCESSFUL=true
+export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_AUTO_MERGE_SUCCESSFUL=false
 export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_BASE_BRANCH=main
 ```
 

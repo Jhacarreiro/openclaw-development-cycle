@@ -50,10 +50,15 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
       } catch {}
     }
     const doc = findingsPath ? await readJsonIfExists(findingsPath) : null;
-    const incomplete = doc?.verification_status === "incomplete" || Boolean(doc?.error || doc?.warning)
-      || (Array.isArray(doc?.findings) && doc.findings.some((f: any) => f?.verdict === "unverified"));
-    const complete = !incomplete && [undefined, "complete"].includes(doc?.verification_status) && Array.isArray(doc?.findings)
-      && doc.findings.every((f: any) => ["confirmed", "false-positive", "needs-debate"].includes(f?.verdict));
+    const verified = (f: any) => ["confirmed", "false-positive", "needs-debate"].includes(f?.verdict);
+    // Older reports have neither field. Once a verifier declares a state,
+    // pending, unknown or inconsistent results cannot release a continuation.
+    const incomplete = (doc?.verification_status !== undefined && doc.verification_status !== "complete")
+      || Boolean(doc?.error || doc?.warning)
+      || (doc != null && !Array.isArray(doc.findings))
+      || (Array.isArray(doc?.findings) && doc.findings.some((f: any) =>
+        (f?.verdict !== undefined || doc.verification_status === "complete") && !verified(f)));
+    const complete = !incomplete && Array.isArray(doc?.findings) && doc.findings.every(verified);
     return { findingsPath, doc, incomplete, complete };
   }
 

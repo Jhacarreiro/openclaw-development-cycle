@@ -198,3 +198,17 @@ for (const corrections of [false, true]) {
     assert.equal(continued.error, "followup_verification_incomplete");
   });
 }
+
+for (const verification of ["pending", "unknown"]) {
+  test(`${verification} verification holds both continuation paths even with a complete manifest`, async t => {
+    const { status, request, tool, project, runId } = await reconcileFailedOctopusRun(t,
+      path => [`Correction loop hit the absolute round ceiling (1) with 1 blocking finding(s) remaining: ${path}`],
+      { verification, reviewVerification: "complete", findings: [{ severity: "normal", title: "Not yet verified", verdict: "confirmed" }] });
+    assert.equal(status.outputRecovery.reviewVerification, "incomplete");
+    assert.equal(status.failureHumanRequired, true);
+    assert.equal(status.followUpRunId ?? null, null);
+    assert.doesNotMatch(request.findings.join("\n"), /Not yet verified/);
+    const continued = detailsOf(await tool.execute("retry", { action: "start_followup", project, fromRunId: runId }));
+    assert.equal(continued.error, "followup_verification_incomplete");
+  });
+}

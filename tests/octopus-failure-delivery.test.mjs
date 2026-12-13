@@ -32,7 +32,7 @@ function planText(projectRoot, wikiPath) {
   ].join("\n");
 }
 
-async function setup(t, label) {
+async function setup(t, label, pluginPath = "../dist/index.js") {
   const root = join(tmpdir(), `development-cycle-octopus-failure-${label}-${process.pid}-${Date.now()}`);
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -78,7 +78,7 @@ async function setup(t, label) {
     DEVELOPMENT_CYCLE_RUNNER_SUPERVISOR_SOCKET: join(root, "runner-supervisor.sock"),
   });
 
-  const { default: plugin } = await import(`../dist/index.js?octopus-failure-delivery=${label}-${Date.now()}-${Math.random()}`);
+  const { default: plugin } = await import(`${pluginPath}?octopus-failure-delivery=${label}-${Date.now()}-${Math.random()}`);
   let tool;
   plugin.register({ pluginConfig: {}, registerTool(v) { tool = v; } });
   const params = { project, runId, projectRoot: checkout, projectWikiPath };
@@ -285,6 +285,8 @@ test("recheck requires a complete verifier document bound to the preserved attem
   await writeFile(manifestPath, JSON.stringify({ ...manifest, reviewVerification:"complete", reviewFindings:findings }));
   await writeFile(findings, JSON.stringify({ findings:[{verdict:"unverified"}] }));
   assert.equal((await invoke()).error, "followup_verification_incomplete");
+  await writeFile(findings, JSON.stringify({ verification_status: "pending", findings:[{verdict:"confirmed"}] }));
+  assert.equal((await invoke()).error, "followup_verification_incomplete");
   await writeFile(findings, JSON.stringify({ findings:[{verdict:"confirmed"}] }));
   await writeFile(join(outputPath, "changed.txt"), "not reviewed\n");
   assert.equal((await invoke()).error, "verification_recheck_output_changed");
@@ -326,3 +328,47 @@ test("resuming a published review failure validates and completes the same draft
   assert.equal(request.targetBranch,partial.status.repositoryDelivery.branch);
   assert.deepEqual(request.closesIssues,[11]);
 });
+
+// Set this to a built plugin entry point from before recovery support.
+// The prior plugin writes real state. Only the external processes and PR are fixtures.
+if (process.env.DEVELOPMENT_CYCLE_TEST_PREVIOUS_PLUGIN) {
+  test("a previously launched interrupted run survives an upgrade, verification and continuation on its draft", async t => {
+    const ctx = await setup(t, "previous-plugin", process.env.DEVELOPMENT_CYCLE_TEST_PREVIOUS_PLUGIN);
+    const attempt = ctx.launched.implementationAttemptId;
+    assert.ok(attempt, "This upgrade fixture requires the prior plugin's persisted Octopus attempt ID");
+    await useDraftAdapter(ctx);
+    const { outputPath } = await preservedAttempt(ctx);
+    const manifestPath = join(ctx.home, ".claude-octopus", "results", `.tangle-${attempt}-git.json`);
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    const findings = join(ctx.home, ".claude-octopus", "results", "pending-review.json");
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, reviewVerification: "complete", reviewFindings: findings }));
+    await writeFile(findings, JSON.stringify({ verification_status: "pending", findings: [] }));
+    await forceNonZero(ctx.launched);
+    const statusPath = join(ctx.launched.dir, "status.json");
+    const previous = await readFile(statusPath, "utf8");
+    const { default: plugin } = await import(`../dist/index.js?upgrade=${Date.now()}`);
+    plugin.register({ pluginConfig: {}, registerTool(v) { ctx.tool = v; } });
+    const invoke = async (action, params = ctx.params) => detailsOf(await ctx.tool.execute(action, { action, ...params }));
+    assert.equal((await invoke("status")).status.implementationAttemptId, attempt);
+    assert.equal(await readFile(statusPath, "utf8"), previous);
+    const partial = await reconcile(ctx);
+    assert.equal(partial.status.phase, "closed_partial");
+    assert.equal(partial.status.outputRecovery.reviewVerification, "incomplete");
+    assert.equal(partial.status.repositoryDelivery.pullRequest.number, 7);
+    assert.equal(await readFile(join(outputPath, "partial.txt"), "utf8"), "preserve completed work\n");
+    const followup = { project: ctx.project, fromRunId: ctx.runId };
+    assert.equal((await invoke("start_followup", followup)).error, "followup_verification_incomplete");
+    assert.equal((await invoke("recheck_verification")).error, "followup_verification_incomplete");
+    await writeFile(findings, JSON.stringify({ verification_status: "complete", findings: [] }));
+    const released = await invoke("recheck_verification");
+    assert.equal(released.ok, true, released.error);
+    assert.equal(released.status.validationEvidence, null);
+    assert.equal((await reconcile(ctx)).automaticFollowUp, null);
+    const next = await invoke("start_followup", followup);
+    assert.equal(next.ok, true, next.error);
+    assert.equal(next.followUp.pullRequest.number, 7);
+    assert.equal(next.followUp.commit, partial.status.repositoryDelivery.commit);
+    assert.equal(next.followUp.issues[0].number, 11);
+    assert.equal((await invoke("start_followup", followup)).error, "followup_already_started");
+  });
+}

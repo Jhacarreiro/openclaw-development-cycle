@@ -66,9 +66,10 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     }
     const live = await readRepositoryFollowUps(dir, status.outputPath, [], delivery.pullRequest.number);
     const pr = live?.pullRequest;
+    const deliveredBase = delivery.baseBranch || delivery.pullRequest.baseRefName;
     if (!live?.ok || pr?.state !== "OPEN" || pr.number !== delivery.pullRequest.number ||
         pr.url !== delivery.pullRequest.url || pr.headRefName !== delivery.branch ||
-        pr.isCrossRepository === true || pr.headRefOid !== current.head) {
+        (deliveredBase && pr.baseRefName !== deliveredBase) || pr.isCrossRepository === true || pr.headRefOid !== current.head) {
       return { ok: false, error: "verification_recheck_pull_request_changed" };
     }
     // Draft issues were necessarily generic while the verifier was pending.

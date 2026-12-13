@@ -1,4 +1,5 @@
 export interface ValidationConfig {
+  factory?: unknown;
   commands: "auto" | string[];
   commandTimeoutMs: number;
   preserveDiff: boolean;

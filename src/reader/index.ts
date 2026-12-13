@@ -58,7 +58,7 @@ export interface RunIndex {
 const knownPhases = new Set([
   "closed", "merged", "closed_success", "closed_partial", "closed_invalid", "stopped",
   "implementation_failed", "review_infrastructure_failed", "corrections_failed", "repository_delivery_failed",
-  "final_validated", "final_revised", "council_validated", "council_review_failed", "external_validation_failed", "external_validation_stopped",
+  "final_validated", "final_revised", "council_validated", "council_review_failed", "factory_evaluation_failed", "external_validation_failed", "external_validation_stopped",
   "waiting_external_plan", "plan_ready_for_implementation", "implementation_launched", "implementation_running",
   "implementation_delivered", "implementation_waiting_human", "corrections_launched", "corrections_running",
   "corrections_completed", "external_validation_passed", "external_validation_needs_revision",
@@ -181,7 +181,13 @@ async function readRun(state: ReadonlyState, project: string, runId: string): Pr
     run.unavailable.startedAt === "unreadable" || run.unavailable.endedAt === "unreadable" ? "unreadable" : "not_recorded");
 
   const decision = await state.read(`${run.path}/final_validation_response.md`);
-  if (decision.value) {
+  // A new mechanical pass invalidates any earlier response. The live
+  // Factory decision also covers accepted policy and failed holdouts.
+  if (isRecord(status.factory) && status.factory.decisionSource !== "external") {
+    const { decisionSource, decision: verdict } = status.factory;
+    recorded(run, "finalDecision", verdict, value =>
+      (decisionSource === "policy" && value === "go") || (decisionSource === "evaluation" && value === "revise"));
+  } else if (decision.value) {
     const parsed = parseFinalDecision(decision.value.toString("utf8"));
     setField(run, "finalDecision", parsed.ok ? parsed.decision : null, "unreadable");
   } else setField(run, "finalDecision", null, status.finalValidation && decision.reason === "not_recorded" ? "unreadable" : decision.reason);

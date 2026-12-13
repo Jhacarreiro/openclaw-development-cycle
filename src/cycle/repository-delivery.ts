@@ -6,12 +6,14 @@ import { inferDeliveryClassification } from "../core/delivery-classification.js"
 import { captureCheckoutIdentity, validationEvidenceMatches } from "../runtime/validation-evidence.js";
 import { execSupervisedCommand } from "../runtime/processes.js";
 import { excerpt } from "./files.js";
+import { factoryError, inspectFactoryCheckout, readContract, verifiedFactoryResult } from "./factory-contract.js";
 import type { createCycleStore } from "./cycle-store.js";
 import type { createPinnedFs } from "./pinned-fs.js";
 import type { createOctopusOutput } from "./octopus-output.js";
 import type { DevelopmentCycleConfig } from "../config.js";
 
 export interface RepositoryDeliveryDeps {
+  cycleRoot: string;
   repositoryDeliveryConfig: DevelopmentCycleConfig["repositoryDelivery"];
   loadJson: ReturnType<typeof createCycleStore>["loadJson"];
   saveJson: ReturnType<typeof createCycleStore>["saveJson"];
@@ -161,6 +163,9 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
   }
 
   function repositoryFindings(status: any, sourcePhase: string) {
+    if (status?.factory && (sourcePhase === "council_review_failed" || sourcePhase === "council_review_waiting_human")) {
+      return ["Complete the required Council review of this branch before acceptance. The previous review returned no usable verdict."];
+    }
     const residue = status?.outputRecovery?.reviewVerification !== "incomplete" && status?.reviewNonConvergence?.ok && Array.isArray(status.reviewNonConvergence.remaining) ? status.reviewNonConvergence.remaining : null;
     // When corrections did not converge, the council findings were their input and the review's residue is what is
     // left of them, so only the residue becomes issues.
@@ -184,6 +189,25 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       raw.push("Run the approved mechanical validation on the preserved branch, resolve failures, and record fresh evidence for its exact commit.");
       if (status.outputRecovery.reviewVerification !== "complete") raw.push("Complete independent review of the preserved branch with complete verifier inputs; validate candidate findings before treating them as defects.");
     }
+    if (status?.factory) {
+      if (!recovery && status.validationConfigError === "factory_review_blocked") {
+        raw.push(...(status.implementationOutputHandoff?.verifiedTasks || []));
+      }
+      for (const criterion of status.criterionEvidence || []) {
+        if (criterion.passed === false) raw.push(`Resolve the unmet acceptance criterion ${criterion.id} and run its approved check again.`);
+      }
+      if (sourcePhase === "factory_evaluation_failed") {
+        raw.push("Complete the independent functional evaluation on the preserved branch before accepting this work.");
+      } else if (status.factory.revisionHash) {
+        raw.push("Apply the requested final review changes within the approved scope and rerun acceptance.");
+      } else if (status.factory.evaluation?.summary?.passed === false) {
+        raw.push("Review the implementation against the approved specification and visible scenarios. Run the independent evaluation again after correction.");
+      } else if (!raw.length && status.externalValidationDecision === "revise") {
+        raw.push("Resolve the failing project checks and repeat the approved validation on the updated branch.");
+      } else if (!raw.length && status.councilDecision === "revise") {
+        raw.push("Address the revision requested in the independent review and repeat validation.");
+      }
+    }
     // A failure's recommended action is an instruction for whoever runs the
     // cycle, not work left in the code, so it never becomes an issue.
     const out: string[] = [];
@@ -201,12 +225,20 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     return out;
   }
 
-  async function requiredValidationError(status: any): Promise<string | null> {
-    if (!status?.requiredMechanicalValidation && !status?.validationEvidence) return null;
+  async function requiredValidationError(status: any, delivery = false): Promise<string | null> {
+    if (!status?.factory && !status?.requiredMechanicalValidation && !status?.validationEvidence) return null;
+    if (delivery && status?.factory && status.factory.decision !== "go") return "factory_final_decision_required";
     if (status?.externalValidationDecision !== "go" || !status?.validationEvidence) return "mechanical_validation_required";
     const pinned = await pinTrustedProjectRoot(effectiveImplementationRoot(status));
     if (!pinned) return "validation_checkout_untrusted";
     try {
+      if (status.factory) {
+        try {
+          const { councilRequired } = await verifiedFactoryResult(deps.cycleRoot, status, pinned.procPath, resolveOctopusAttemptOutput);
+          if (councilRequired && status.councilDecision !== "go") return "factory_council_required";
+          return null;
+        } catch (error) { return factoryError(error); }
+      }
       const identity = await captureCheckoutIdentity(pinned.procPath);
       const attemptId = String(status?.correctionsAttemptId || status?.implementationAttemptId || "");
       return validationEvidenceMatches(status.validationEvidence, attemptId, pinned.realPath, identity) ? null : "validation_evidence_stale";
@@ -230,8 +262,22 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       ? "invalid"
       : operation === "status" ? String(status?.repositoryDelivery?.classification || "invalid")
       : inferDeliveryClassification(classificationPhase, params.deliveryClassification || status?.repositoryDelivery?.classification);
+    // A draft preserves only work inside the original approval. Incomplete
+    // review can be held on a draft without granting product acceptance.
+    let approvedBaseline: string | null = null;
+    if (status.factory && classification !== "invalid" && operation !== "status") {
+      const pinned = await pinTrustedProjectRoot(projectRoot);
+      if (!pinned) return { ok: false, classification, error: "factory_output_untrusted" };
+      try {
+        const contract = await readContract(deps.cycleRoot, status.factory);
+        if (classification === "partial") await inspectFactoryCheckout(status, contract, pinned.procPath, resolveOctopusAttemptOutput, true);
+        approvedBaseline = contract.base;
+      } catch (error) {
+        return { ok: false, classification, error: factoryError(error) };
+      } finally { await pinned.handle.close(); }
+    }
     if (classification === "success" && operation !== "status") {
-      const validationError = await requiredValidationError(status);
+      const validationError = await requiredValidationError(status, true);
       if (validationError) return { ok: false, classification, error: validationError };
     }
     const resultPath = join(dir, "repository_delivery.json");
@@ -252,9 +298,9 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       acceptedSourcePhase: classificationPhase,
       classification,
       draft: classification === "partial",
-      preservedBaseline: status?.outputRecovery?.ok ? status.outputRecovery.baseline
+      preservedBaseline: approvedBaseline || (status?.outputRecovery?.ok ? status.outputRecovery.baseline
         : status?.implementationAdapter === "command" ? status.commandBaseline || null
-        : status?.implementationOutputHandoff?.sourceCommit || null,
+        : status?.implementationOutputHandoff?.sourceCommit || null),
       baseBranch: String(target ? target.baseBranch : params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch),
       // A decision the implementation left for a person keeps the PR open for them to merge after answering.
       autoMerge: operation !== "status" && classification === "success" && repositoryDeliveryConfig.autoMergeSuccessful && status?.pendingDecision?.status !== "pending",

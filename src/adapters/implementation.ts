@@ -32,6 +32,7 @@ export interface ImplementationLaunchInput {
   promptPath: string;
   prompt: string;
   timeoutSeconds?: number;
+  supervisedFactory?: boolean;
   command?: string;
   interventionPath?: string;
   writeScopeMode?: "strict" | "adaptive";
@@ -245,7 +246,7 @@ export function buildImplementationLaunchSpec(
         PATH: `${DEVELOPMENT_CYCLE_BIN_DIR}:${process.env.PATH || ""}`,
         OCTOPUS_CODEX_SANDBOX: config.octopusSandbox,
         OCTOPUS_CONTEXT_BUDGET: String(config.octopusContextBudget || DEFAULT_OCTOPUS_CONTEXT_BUDGET),
-        OCTOPUS_TANGLE_CORRECTION_HARD_CAP: String(config.octopusCorrectionRoundCap || DEFAULT_OCTOPUS_CORRECTION_ROUND_CAP),
+        OCTOPUS_TANGLE_CORRECTION_HARD_CAP: input.supervisedFactory ? "1" : String(config.octopusCorrectionRoundCap || DEFAULT_OCTOPUS_CORRECTION_ROUND_CAP),
         OCTOPUS_TANGLE_RUN_ID: String(input.attemptId),
         OCTOPUS_TANGLE_WRITE_SCOPE_MODE: input.writeScopeMode || config.octopusWriteScopeMode,
         OCTOPUS_TANGLE_READ_SCOPE_MODE: readScopeMode,
@@ -254,7 +255,8 @@ export function buildImplementationLaunchSpec(
         ...octopusRoutedSeatEnvironment(),
         OCTOPUS_REQUIRE_EXPLICIT_REVIEW_ROUTING: "true",
         OCTOPUS_PRESERVE_CALLER_PROCESS_GROUP: "true",
-        LOOP_UNTIL_APPROVED: config.loopUntilApproved ? "true" : "false",
+        LOOP_UNTIL_APPROVED: !input.supervisedFactory && config.loopUntilApproved ? "true" : "false",
+        ...(input.supervisedFactory ? { OCTOPUS_OVERSIZE_STRATEGY: "fail" } : {}),
         OCTOPUS_AGENT_LIFECYCLE_HOOK: input.observer?.agentHookPath || "",
         OCTOPUS_AGENT_LIFECYCLE_HOOK_LOG: input.observer?.hookLogPath || "",
         OCTOPUS_AGENT_ROOT_SESSION_ID: sessionId,

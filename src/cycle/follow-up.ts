@@ -1,4 +1,6 @@
 import { join } from "node:path";
+import { sha256 } from "../core/functional-specification.js";
+import { factoryError, readContract, readEvidence, readPreparation, remainingTime, type FactoryState } from "./factory-contract.js";
 import { cleanId } from "../core/ids.js";
 import { readTextIfExists } from "./files.js";
 import type { createCycleStore } from "./cycle-store.js";
@@ -8,6 +10,7 @@ import type { createRepositoryDelivery } from "./repository-delivery.js";
 import type { DevelopmentCycleConfig } from "../config.js";
 
 export interface FollowUpDeps {
+  cycleRoot: string;
   repositoryDeliveryConfig: DevelopmentCycleConfig["repositoryDelivery"];
   cycleDir: ReturnType<typeof createCycleStore>["cycleDir"];
   loadJson: ReturnType<typeof createCycleStore>["loadJson"];
@@ -28,6 +31,9 @@ export function shouldAutoContinuePartialDelivery(status: any) {
   // prohibition on re-running the failed attempt does not prohibit that path.
   if (status?.failureClass === "review_non_convergence") return true;
   if (status?.failureSafeToAutoRetry === false) return false;
+  if (status?.factory && (status.factory.stage === "revision_required" ||
+    status.repositoryDeliverySourcePhase === "external_validation_needs_revision" ||
+    (status.repositoryDeliverySourcePhase === "council_review_needs_corrections" && status.councilDecision === "revise"))) return true;
   return status?.outputRecovery?.ok === true
     && ["implementation_failed", "corrections_failed"].includes(String(status.outputRecovery.sourcePhase || ""));
 }
@@ -43,6 +49,7 @@ export function buildFollowUpPlan(input: {
   projectWikiPath: string;
   issues: Array<{ number: number; title: string; body: string; url: string }>;
   verificationTasks?: string[];
+  revision?: string;
   originalPlan: string;
 }) {
   const tasks = input.issues.map((issue, index) => {
@@ -61,6 +68,7 @@ export function buildFollowUpPlan(input: {
     ...(input.verificationTasks || []).map((task, i) => `${tasks.length + i + 1}. ${task}`),
     ...(input.verificationTasks?.length ? ["Check these findings against the preserved branch first. Keep existing fixes and address only the items still outstanding."] : []),
     "",
+    ...(input.revision ? ["## Final review instructions within the approved scope", "", input.revision, ""] : []),
     "## Remaining issue details and acceptance criteria",
     "",
     ...input.issues.map((issue) => `### Issue #${issue.number}\n\n\`\`\`\`text\n${String(issue.body || issue.title).trim()}\n\`\`\`\`\n`),
@@ -162,6 +170,32 @@ export function createFollowUp(deps: FollowUpDeps) {
     if (!issues.length && !verificationTasks.length) return { ok: false as const, error: "followup_no_open_issues" };
 
     const originalPlan = await readTextIfExists(String(source?.followUp?.originalPlan || source?.plan || join(sourceDir, "implementation_plan.md")));
+    let factory: FactoryState | undefined;
+    let revision: string | undefined;
+    let revisionSource: { runId: string; digest: string } | undefined;
+    if (source.factory) {
+      try {
+        const contract = await readContract(deps.cycleRoot, source.factory);
+        if (sha256(originalPlan) !== contract.specHash) throw new Error("factory_input_changed");
+        if (source.factory.implementations >= contract.policy.maxImplementations) throw new Error("factory_implementation_limit");
+        if (source.factory.evaluations >= contract.policy.maxEvaluations) throw new Error("factory_evaluation_limit");
+        remainingTime(source.factory, contract);
+        await readPreparation(deps.cycleRoot, source.factory, contract);
+        // A follow-up can itself stop before finishing the private request.
+        // Retain a reference to the latest reviewer instructions, never their
+        // text, and verify them again before each continuation.
+        revisionSource = source.factory.revisionHash
+          ? { runId: sourceRunId, digest: source.factory.revisionHash }
+          : source.followUp?.revisionSource;
+        if (revisionSource) {
+          const { runId, digest } = revisionSource;
+          if (!runId || cleanId(runId) !== runId || !/^[0-9a-f]{64}$/.test(digest)) throw new Error("factory_input_changed");
+          revision = await readEvidence(join(cycleDir(project, runId), "final_validation_response.md"), digest);
+        }
+        factory = { ...source.factory, stage: "prepared", evaluation: undefined, decision: undefined, decisionSource: undefined,
+          revisionHash: undefined, error: undefined };
+      } catch (error) { return { ok: false as const, error: factoryError(error) }; }
+    }
     const planText = buildFollowUpPlan({
       sourceRunId,
       pullRequestUrl: pullRequest.url,
@@ -170,6 +204,7 @@ export function createFollowUp(deps: FollowUpDeps) {
       projectWikiPath: String(source?.projectWikiPath || ""),
       issues,
       verificationTasks,
+      revision,
       originalPlan,
     });
     return {
@@ -179,6 +214,7 @@ export function createFollowUp(deps: FollowUpDeps) {
       projectWikiPath: String(source?.projectWikiPath || ""),
       implementationAdapter: source?.implementationAdapter || null,
       planText,
+      factory,
       followUp: {
         fromRunId: sourceRunId,
         rootRunId: String(source?.followUp?.rootRunId || sourceRunId),
@@ -188,6 +224,7 @@ export function createFollowUp(deps: FollowUpDeps) {
         commit: head.stdout.trim(),
         pullRequest: { number: pullRequestNumber, url: pullRequest.url },
         ...(verificationTasks.length ? { verificationTasks } : {}),
+        ...(revisionSource ? { revisionSource } : {}),
         issues: issues.map((issue: any) => ({ number: issue.number, title: issue.title, url: issue.url })),
         originalPlan: String(source?.followUp?.originalPlan || source?.plan || join(sourceDir, "implementation_plan.md")),
       },

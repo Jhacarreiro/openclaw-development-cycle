@@ -1,4 +1,4 @@
-import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { validationRuleMatches } from "../core/validation-config.js";
@@ -91,22 +91,30 @@ export function createCouncil(deps: CouncilDeps) {
   async function buildCouncilCodeReviewTask(dir: string, project: string, runId: string, status: any) {
     const projectRoot = effectiveImplementationRoot(status);
     const validationSummary = await readTextIfExists(String(status?.validationSummary || join(dir, "validation_summary.md")));
-    const plan = await readTextIfExists(join(dir, "implementation_plan.md"));
+    const plan = await readTextIfExists(status.factory ? status.plan : join(dir, "implementation_plan.md"));
+    const acceptance = status.factory
+      ? "\n\n## Functional evaluation\n\n" + JSON.stringify({
+        base: status.factory.evaluation.base, summary: status.factory.evaluation.summary,
+        criteria: status.validationEvidence.criterionEvidence,
+      }) : "";
+    const base = status.factory ? [status.factory.evaluation.base, "--"] : [];
     const gitStatus = projectRoot ? await execSummary("git", ["status", "--short", "--branch"], projectRoot, 15000) : "projectRoot not supplied";
-    const gitStat = projectRoot ? await execSummary("git", ["diff", "--stat"], projectRoot, 15000) : "projectRoot not supplied";
-    const gitNames = projectRoot ? await execSummary("git", ["diff", "--name-only"], projectRoot, 15000) : "projectRoot not supplied";
+    const gitStat = projectRoot ? await execSummary("git", ["diff", "--stat", ...base], projectRoot, 15000) : "projectRoot not supplied";
+    const gitNames = projectRoot ? await execSummary("git", ["diff", "--name-only", ...base], projectRoot, 15000) : "projectRoot not supplied";
     const gitUntracked = projectRoot ? await execSummary("git", ["ls-files", "--others", "--exclude-standard"], projectRoot, 15000) : "projectRoot not supplied";
-    const gitDiff = projectRoot ? await execSummary("git", ["diff"], projectRoot, 30000) : "projectRoot not supplied";
+    const gitDiff = projectRoot ? await execSummary("git", ["diff", ...base], projectRoot, 30000) : "projectRoot not supplied";
     let untrackedContents = "";
     if (projectRoot && gitUntracked && !gitUntracked.startsWith("command failed") && gitUntracked !== "ok, no output") {
       const names = gitUntracked.split(/\r?\n/).map((x) => x.trim()).filter(Boolean).slice(0, 30);
       for (const name of names) {
         if (validationRuleMatches(name, [".env", ".env.local", ".git/", "node_modules/"])) continue;
+        const info = await lstat(join(projectRoot, name)).catch(() => null);
+        if (!info?.isFile() || info.size > 1024 * 1024) continue;
         const text = await readTextIfExists(join(projectRoot, name));
         if (text.trim()) untrackedContents += `\n### ${name}\n\n\`\`\`text\n${excerpt(text, 6000)}\n\`\`\`\n`;
       }
     }
-    const task = `# Council code review input\n\nProject: ${project}\nRun: ${runId}\nProject root: ${projectRoot || "not supplied"}\n\nReview the current implementation diff only. Validate safety, correctness, API compatibility, OpenAPI/schema accuracy, test adequacy, operational risk, and deploy readiness. Do not implement changes. Return concrete findings with severity and file:line where possible. Call out whether corrections are required before ship.\n\n## Approved work summary / plan excerpt\n\n${excerpt(plan, 8000)}\n\n## Mechanical validation\n\n${excerpt(validationSummary, 6000)}\n\n## Git status\n\n\`\`\`text\n${excerpt(gitStatus, 4000)}\n\`\`\`\n\n## Diff stat\n\n\`\`\`text\n${excerpt(gitStat, 4000)}\n\`\`\`\n\n## Changed files\n\n\`\`\`text\n${excerpt(gitNames, 4000)}\n\`\`\`\n\n## Untracked files\n\n\`\`\`text\n${excerpt(gitUntracked, 4000)}\n\`\`\`\n\n## Untracked file contents\n\n${excerpt(untrackedContents, 24000)}\n\n## Full diff\n\n\`\`\`diff\n${excerpt(gitDiff, 90000)}\n\`\`\`\n`;
+    const task = `# Council code review input\n\nProject: ${project}\nRun: ${runId}\nProject root: ${projectRoot || "not supplied"}\n\nReview the current implementation diff only. Validate safety, correctness, API compatibility, OpenAPI/schema accuracy, test adequacy, operational risk, and deploy readiness. Do not implement changes. Return concrete findings with severity and file:line where possible. Call out whether corrections are required before ship.\n\n## Approved work summary / plan excerpt\n\n${excerpt(plan, 8000)}${acceptance}\n\n## Mechanical validation\n\n${excerpt(validationSummary, 6000)}\n\n## Git status\n\n\`\`\`text\n${excerpt(gitStatus, 4000)}\n\`\`\`\n\n## Diff stat\n\n\`\`\`text\n${excerpt(gitStat, 4000)}\n\`\`\`\n\n## Changed files\n\n\`\`\`text\n${excerpt(gitNames, 4000)}\n\`\`\`\n\n## Untracked files\n\n\`\`\`text\n${excerpt(gitUntracked, 4000)}\n\`\`\`\n\n## Untracked file contents\n\n${excerpt(untrackedContents, 24000)}\n\n## Full diff\n\n\`\`\`diff\n${excerpt(gitDiff, 90000)}\n\`\`\`\n`;
     const inputDir = join(dir, "council-code-review-input");
     await mkdir(inputDir, { recursive: true });
     const taskPath = join(inputDir, "task.md");
@@ -182,8 +190,11 @@ export function createCouncil(deps: CouncilDeps) {
     const councilReviewAttempts = (status.councilReviewAttempts ?? 0) + 1;
     const nextAction = !ok && councilReviewAttempts < 2 ? "Council review was inconclusive; the next reconcile with council review on runs it once more."
       : !ok ? "Resolve the failed or inconclusive council review before acceptance."
+      : councilDecision === "stop" && status.factory ? "Council stopped delivery. Inspect the findings before deciding whether to preserve a draft."
       : councilDecision === "stop" ? "Council rejected delivery; inspect findings before requesting corrections."
+      : needsCorrections && status.factory ? "Preserve the partial PR and address the remaining council findings."
       : needsCorrections ? "Launch Implementation corrections from council feedback."
+      : status.factory ? "Council approved the result. Reconcile or request a final decision."
       : "Council review passed; write/read one-pager and close or deploy.";
     const next = await cycleStatus(dir, { phase: ok ? (needsCorrections ? "council_review_needs_corrections" : "council_validated") : "council_review_failed", owner: "main", ok: ok && !needsCorrections, councilDecision, councilReviewAttempts, councilReviewStartedAt: startedAt, councilReviewCompletedAt: new Date().toISOString(), councilReviewSummary: summaryPath, councilReviewSynthesis: synthesisPath, councilReviewStdout: stdoutPath, councilReviewStderr: stderrPath, councilReviewInput: input.taskPath, councilReviewNeedsCorrections: needsCorrections, councilReviewFindings: findings, nextAction });
     return { ok, decision: councilDecision, project, runId, summaryPath, synthesisPath, stdoutPath, stderrPath, inputPath: input.taskPath, needsCorrections, findings, synthesis: excerpt(synthesis || seatResponses, 12000), status: next, execFailed: Boolean(execResult.failed) };
@@ -192,9 +203,10 @@ export function createCouncil(deps: CouncilDeps) {
   async function writeCouncilOnePager(dir: string, status: any, council: any, params: any = {}) {
     const project = cleanId(params.project || status?.project || "default");
     const runId = cleanId(params.runId || status?.runId || "run");
-    const projectRoot = String(status?.projectRoot || params.projectRoot || "");
-    const gitStat = projectRoot ? await execSummary("git", ["diff", "--stat"], projectRoot, 15000) : "projectRoot not supplied";
-    const gitNames = projectRoot ? await execSummary("git", ["diff", "--name-only"], projectRoot, 15000) : "projectRoot not supplied";
+    const projectRoot = effectiveImplementationRoot(status, params);
+    const base = status.factory ? [status.factory.evaluation.base, "--"] : [];
+    const gitStat = projectRoot ? await execSummary("git", ["diff", "--stat", ...base], projectRoot, 15000) : "projectRoot not supplied";
+    const gitNames = projectRoot ? await execSummary("git", ["diff", "--name-only", ...base], projectRoot, 15000) : "projectRoot not supplied";
     const validation = await readTextIfExists(String(status?.validationSummary || join(dir, "validation_summary.md")));
     const synthesis = council?.synthesis || (status?.councilReviewSynthesis ? await readTextIfExists(String(status.councilReviewSynthesis)) : "");
     const findings = council?.findings || status?.councilReviewFindings || extractCouncilFindings(synthesis);

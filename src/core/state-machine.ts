@@ -9,6 +9,7 @@ export const ACTIONS = [
   "resume_finalization",
   "recheck_verification",
   "run_final_validation",
+  "evaluate_factory",
   "record_delivery",
   "request_final_validation",
   "record_final_validation",
@@ -37,7 +38,9 @@ const ALLOWED_PHASES: Partial<Record<DevelopmentCycleAction, ReadonlySet<string>
     "corrections_running",
     "corrections_failed",
   ]),
+  evaluate_factory: new Set(["external_validation_passed", "factory_evaluation_failed"]),
   run_final_validation: new Set([
+    "factory_evaluation_failed",
     "external_validation_passed",
     "waiting_final_validation",
     "final_validated",
@@ -51,6 +54,7 @@ const ALLOWED_PHASES: Partial<Record<DevelopmentCycleAction, ReadonlySet<string>
   ]),
   record_delivery: new Set(["implementation_launched", "implementation_running", "implementation_failed"]),
   request_final_validation: new Set([
+    "council_validated",
     "implementation_delivered",
     "corrections_completed",
     "external_validation_passed",
@@ -69,6 +73,7 @@ const ALLOWED_PHASES: Partial<Record<DevelopmentCycleAction, ReadonlySet<string>
     "council_review_failed",
     "council_validated",
     "council_review_waiting_human",
+    "factory_evaluation_failed",
     "external_validation_failed",
     "external_validation_needs_revision",
     "external_validation_stopped",

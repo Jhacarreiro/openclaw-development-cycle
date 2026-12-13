@@ -47,7 +47,7 @@ Each run has the following fields. Unavailable scalar values are `null`, with a 
 | `phase` | Recorded `status.json.phase`. |
 | `terminal` | `true` only when the run is `closed` or awaits only `close` (`lifecycle` is `closed` or `awaiting_close`). |
 | `lifecycle` | `closed`, `awaiting_close` (delivery materialized), `awaiting_operator` (a decision, stop or failure is recorded and `finalize_delivery` or `resume_finalization` is the next action), or `active`. Derived from the state machine's allowed transitions. |
-| `finalDecision` | `go`, `revise`, or `stop`, parsed from `final_validation_response.md` with the existing `parseFinalDecision` helper. |
+| `finalDecision` | `go`, `revise`, or `stop`, parsed from `final_validation_response.md` for external decisions. Functional runs use the current `factory.decision` for automatic acceptance or a failed evaluation. Revalidation clears the prior decision. |
 | `implementationAdapter` | Recorded `status.json.implementationAdapter`. |
 | `failureClass` | `status.json.failureClass` verbatim; never derived from phase or logs. Absence does not establish success. |
 | `interventionCount` | Recorded `status.json.interventionAnswerCount`: answered interventions. |

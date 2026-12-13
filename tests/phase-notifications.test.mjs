@@ -46,3 +46,16 @@ test("terminal outcomes are material notifications", () => {
   assert.match(stopped?.title || "", /stopped/);
   assert.match(stopped?.text || "", /operator stop/);
 });
+
+test("a held evaluation asks for one explicit retry without including the reserved scenarios", () => {
+  const held = {
+    phase: "factory_evaluation_failed", project: "demo", runId: "run-2",
+    factory: { stage: "evaluation_blocked", error: "factory_stage_interrupted", raw: "reserved scenario" },
+    nextAction: "Retry evaluate_factory against the validated output.",
+  };
+  const notice = phaseNotificationForTransition({ phase: "external_validation_passed" }, held);
+  assert.match(notice?.title || "", /Factory evaluation/);
+  assert.match(notice.text, /Retry evaluate_factory/);
+  assert.doesNotMatch(notice.text, /reserved scenario/);
+  assert.equal(phaseNotificationForTransition(held, held), null);
+});

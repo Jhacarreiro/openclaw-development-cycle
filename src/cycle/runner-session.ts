@@ -97,6 +97,7 @@ export function createRunnerSession(deps: RunnerSessionDeps) {
     try {
       launchSpec = buildImplementationLaunchSpec(implementationConfig, {
         adapter: params.implementationAdapter,
+        supervisedFactory: params.supervisedFactory === true,
         project: request.project,
         runId: request.runId,
         attemptId,
@@ -146,7 +147,11 @@ export function createRunnerSession(deps: RunnerSessionDeps) {
     }
 
     const environment = renderShellEnvironment({ ...launchSpec.env, HOME: runtimeHome, [RUN_MARKER_ENV]: attemptId });
-    const commandLine = renderShellCommand(launchSpec);
+    // Octopus's --timeout applies to individual calls. Bound the entire
+    // supervised implementation, including its internal review, separately.
+    const factoryTimeout = params.supervisedFactory && effectiveTimeoutSeconds
+      ? `exec timeout --kill-after=2s ${shellQuote(String(effectiveTimeoutSeconds) + "s")} ` : "";
+    const commandLine = factoryTimeout + renderShellCommand(launchSpec);
     const boundedLogPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "bin", "bounded-log.py");
     const runnerScript = `#!/bin/sh
 set -u

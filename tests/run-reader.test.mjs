@@ -579,3 +579,31 @@ test("malformed recorded delivery mirror and PR containers are unreadable", asyn
     assert.equal(pr.unavailable[field], "unreadable");
   }
 });
+
+test("a held Factory evaluation needs an operator and retains the mechanical decision separately", async t => {
+  const { root } = await temporaryFixture(t);
+  const dir = join(root, "runs", "synthetic-beta", "functional");
+  await mkdir(dir);
+  await writeFile(join(dir, "status.json"), JSON.stringify({
+    phase: "factory_evaluation_failed", externalValidationDecision: "go",
+    factory: { stage: "evaluation_blocked", error: "factory_stage_interrupted" },
+  }));
+  const held = findRun(await readRunIndex(root), "functional");
+  assert.deepEqual([held.terminal, held.lifecycle, held.finalDecision], [false, "awaiting_operator", null]);
+});
+
+test("the run reader reflects the current Factory decision and ignores a superseded approval", async t => {
+  const { root } = await temporaryFixture(t);
+  const project = "synthetic-alpha";
+  const runId = "run-go";
+  for (const [factory, expected] of [
+    [{ decisionSource: "policy", decision: "go" }, "go"],
+    [{ decisionSource: "evaluation", decision: "revise" }, "revise"],
+    [{ decisionSource: "external", decision: "go" }, "go"],
+    [{ stage: "validated" }, null],
+    [{ decisionSource: "policy", decision: "invalid" }, null],
+  ]) {
+    await patchRunStatus(root, project, runId, { factory });
+    assert.equal(findRun(await readRunIndex(root), runId).finalDecision, expected);
+  }
+});

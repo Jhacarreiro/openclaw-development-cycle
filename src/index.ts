@@ -112,7 +112,7 @@ const {
   dcNotifyMain, resolveTrustedProjectWikiPath, pinTrustedProjectRoot, readAllowedTextFile,
   pinContainedWikiDir, persistApprovedPlan, createImplementationRunnerSession,
   createImplementationObserverSession, updateImplementationObserverSession, finalizeObserverSessions,
-  writePlanningPack, repositoryDeliveryMissingRequiredOutput, octopusAttemptPristine,
+  writePlanningPack, repositoryDeliveryMissingRequiredOutput, octopusAttemptPristine, execGit,
   resumeReviewInfrastructureFinalization, requiredValidationError, finalizeRepositoryDeliveryState,
   reconcileRepositoryDeliveryState, autoCommitCanonicalPlan, refreshLaunchedImplementationStatus,
   cycleRuntimeSummary, writeFinalValidationPack, runExternalFinalValidation, maybeRunCouncilEndgate,
@@ -614,9 +614,14 @@ Create or validate the implementation plan only. Do not implement. The plan must
       await pinnedProjectRoot?.handle.close().catch(() => null);
       return { ok: false, error: "missing_implementation_plan", project, runId, dir, expected: join(dir, "implementation_plan.md") };
     }
+    const adapter = String(params.implementationAdapter || status.implementationAdapter || implementationConfig.adapter);
+    // Keep the first command baseline across retries and corrections.
+    const captureBaseline = adapter === "command" && !status.commandBaseline;
+    const head = captureBaseline && pinnedProjectRoot
+      ? await execGit(["rev-parse", "--verify", "HEAD"], pinnedProjectRoot.procPath) : null;
     await pinnedProjectWiki?.handle.close().catch(() => null);
     await pinnedProjectRoot?.handle.close().catch(() => null);
-    const adapter = String(params.implementationAdapter || status.implementationAdapter || implementationConfig.adapter);
+    if (captureBaseline) await cycleStatus(dir, { commandBaseline: head?.ok ? head.stdout.trim() : null });
     const command = String(params.implementationCommand || (adapter === "octopus" ? "tangle" : "implement"));
     if (adapter === "octopus" && command !== "tangle") return { ok: false, error: "unsupported_octopus_command", supported: ["tangle"] };
     const resumeBlock = resumeDecision

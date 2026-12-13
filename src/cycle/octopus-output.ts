@@ -115,9 +115,13 @@ export function createOctopusOutput(deps: OctopusOutputDeps) {
         return { ok: false, error: "octopus_output_checked_out_branch_mismatch", manifestPath, attemptId: safeAttemptId, manifestBranch: runBranch, actualBranch };
       }
       const review = await reviewDocument(String(manifest.reviewFindings || ""));
-      const reviewVerification = review.incomplete || (manifest.reviewFindings && !review.doc)
-        || ["incomplete", "pending"].includes(manifest.reviewVerification)
-        ? "incomplete" : manifest.reviewVerification === "complete" ? "complete" : "unknown";
+      // A completion flag alone cannot certify a missing or unverified report.
+      // Older attempts with neither a state nor a report remain unknown.
+      const claimed = manifest.reviewVerification;
+      const needsReport = claimed === "complete" || Boolean(manifest.reviewFindings);
+      const reviewVerification = (needsReport && !review.complete) ||
+        (claimed != null && !["complete", "unknown"].includes(claimed))
+        ? "incomplete" : claimed === "complete" ? "complete" : "unknown";
       const verified = review.complete && reviewVerification !== "incomplete";
       return { ok: true, attemptId: safeAttemptId, manifestPath, outputPath: outputPinned.realPath, sourceRepository: sourcePinned.realPath, sourceCommit: String(manifest.sourceCommit || "").trim() || null, runBranch,
         verifiedFindingsPath: verified ? review.findingsPath : null, reviewVerification,

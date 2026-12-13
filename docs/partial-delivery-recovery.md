@@ -47,7 +47,11 @@ again before updating the PR. A renamed or reused branch stops delivery.
 Both explicit and automatic continuations stay blocked while independent
 verification is incomplete. A pending verifier, an incomplete findings
 document or an unverified finding takes precedence over a missing or
-contradictory manifest verdict.
+contradictory manifest verdict. A manifest that claims completion needs a
+readable report with a verifier verdict for every finding. A missing file,
+an absent report path or legacy findings with no verdict keep the hold in
+place. An older attempt which never declared verification and supplied no
+report remains unknown and receives an independent review task.
 
 After independent verification finishes on the unchanged draft, call
 `recheck_verification` with the original project and run ID. It checks the

@@ -557,3 +557,41 @@ test("initial stopped delivery uses the completed verifier report even before a 
   assert.deepEqual(request.findings, ["Resolve confirmed finding (src/hello.ts:42): Handle a blank name — Trim whitespace before choosing the greeting."]);
   t.diagnostic(JSON.stringify({ origin: "completed before stop", phase: status.phase, draft: request.draft, issuesRequested: request.findings }));
 });
+
+for (const kind of ["absent path", "missing report", "legacy findings", "partial verdicts", "invalid state"]) {
+  test(`a complete manifest needs verified evidence before continuation (${kind})`, async t => {
+    const ctx = await setup(t, "evidence-hold", process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN);
+    await useDraftAdapter(ctx);
+    await preservedAttempt(ctx, { reviewVerification: "complete" });
+    const results = join(ctx.home, ".claude-octopus", "results");
+    const path = join(results, `.tangle-${ctx.launched.implementationAttemptId}-git.json`);
+    const manifest = JSON.parse(await readFile(path, "utf8"));
+    const report = join(results, "review.json");
+    if (kind !== "absent path") manifest.reviewFindings = report;
+    if (kind === "invalid state") manifest.reviewVerification = "failed";
+    await writeFile(path, JSON.stringify(manifest));
+    if (kind === "legacy findings" || kind === "partial verdicts") {
+      const unverified = { severity: "normal", title: "Not verified" };
+      await writeFile(report, JSON.stringify({ findings: kind === "partial verdicts"
+        ? [completedReport.findings[0], unverified] : [unverified] }));
+    } else if (kind === "invalid state") await writeFile(report, JSON.stringify(completedReport));
+    await forceNonZero(ctx.launched);
+    const partial = await reconcile(ctx);
+    assert.equal(partial.status.phase, "closed_partial");
+    assert.equal(partial.status.outputRecovery.reviewVerification, "incomplete");
+    assert.equal(partial.automaticFollowUp, null);
+    const request = JSON.parse(await readFile(ctx.deliveryMarker, "utf8"));
+    assert.match(request.findings.join("\n"), /Complete independent review/);
+    assert.doesNotMatch(request.findings.join("\n"), /Not verified|Handle a blank name/);
+    const run = (action, params) => ctx.tool.execute(action, { action, project: ctx.project, ...params }).then(detailsOf);
+    assert.equal((await run("start_followup", { fromRunId:ctx.runId })).error, "followup_verification_incomplete");
+    assert.equal((await run("recheck_verification", { runId:ctx.runId })).error, "followup_verification_incomplete");
+    await writeFile(report, JSON.stringify(completedReport));
+    await writeFile(path, JSON.stringify({ ...manifest, reviewVerification:"complete", reviewFindings:report }));
+    const restored = await run("recheck_verification", { runId:ctx.runId });
+    assert.equal(restored.ok, true, restored.error);
+    assert.equal(restored.status.verificationTasks.length, 1);
+    assert.match(restored.status.verificationTasks[0], /Handle a blank name/);
+    assert.equal(restored.status.phase, "closed_partial");
+  });
+}

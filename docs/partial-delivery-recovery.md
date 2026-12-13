@@ -8,9 +8,10 @@ does not turn a pristine attempt into progress. Missing, unrelated, mismatched
 or pristine output is held with diagnostic evidence in `outputRecovery`.
 
 When repository delivery is enabled, stopped, failed and review-infrastructure
-attempts with verified progress can publish a **partial draft PR**. This verifies
-artifact identity, not product correctness. The sensitive-path check covers both
-dirty files and commits since the captured baseline. Active providers still
+attempts with verified progress can publish a **partial draft PR**. The cycle verifies
+artifact identity here. Product acceptance remains pending. The sensitive-path
+check covers dirty files and every commit since the captured baseline, including
+merged histories and paths renamed or removed before delivery. Active providers still
 writing outside the observed tree block publication, including explicit
 `finalize_delivery`. No clean, reset, forced push or automatic merge is part of
 partial preservation. A previously queued auto-merge is disabled.

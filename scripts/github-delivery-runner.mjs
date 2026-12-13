@@ -107,12 +107,6 @@ const paths = [];
     if (/[RC]/.test(entry.slice(0, 2)) && entries[i + 1]) paths.push(entries[++i]);
   }
 }
-if (req.preservedBaseline) {
-  const baseline = String(req.preservedBaseline);
-  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseline)) throw new Error("invalid_preserved_baseline");
-  run("git", ["merge-base", "--is-ancestor", baseline, "HEAD"]);
-  paths.push(...runRaw("git", ["diff", "--name-only", "-z", baseline, "HEAD"]).split("\0").filter(Boolean));
-}
 // Secret-looking paths: anything under a secrets or credentials directory,
 // env files, private keys and key stores, and files named after secrets,
 // credentials, tokens or auth. Source and test code is not refused for its
@@ -127,8 +121,11 @@ const isSensitivePath = (path) => {
   if (/\.(?:pem|key|p12|pfx|keystore)$/i.test(name)) return true;
   return /secret|credential|token|auth/i.test(name) && !SOURCE_CODE.test(name);
 };
-const forbidden = paths.filter(isSensitivePath);
-if (forbidden.length) throw new Error(`refusing_sensitive_paths:${forbidden.slice(0, 10).join(",")}`);
+function checkPaths(names) {
+  const forbidden = [...new Set(names.filter(isSensitivePath))];
+  if (forbidden.length) throw new Error(`refusing_sensitive_paths:${forbidden.slice(0, 10).join(",")}`);
+}
+checkPaths(paths);
 
 run("git", ["diff", "--check"]);
 const branch = run("git", ["branch", "--show-current"]);
@@ -155,6 +152,15 @@ if (targetBranch) {
   if (!Number.isSafeInteger(target?.number) || target.number < 1 || !target.url
     || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(req.targetCommit)) throw new Error("followup_target_missing");
   run("git", ["merge-base", "--is-ancestor", req.targetCommit, commit]);
+}
+// A net diff would miss files removed or renamed in a later commit.
+// Inspect every commit about to be published, including merged histories.
+const baseline = req.preservedBaseline || (targetBranch && req.targetCommit);
+if (baseline) {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseline)) throw new Error("invalid_preserved_baseline");
+  run("git", ["merge-base", "--is-ancestor", baseline, commit]);
+  checkPaths(runRaw("git", ["log", "--root", "-m", "--full-history", "--no-renames",
+    "--format=", "--name-only", "-z", `${baseline}..${commit}`]).split("\0").filter(Boolean));
 }
 const findPullRequest = () => {
   try {

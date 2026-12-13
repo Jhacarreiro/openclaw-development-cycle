@@ -22,7 +22,7 @@ if(a[0]==="push") fs.writeFileSync(d+"/git-push-env.json",JSON.stringify({askpas
 if(a[0]==="status") process.stdout.write(a.includes("-z")?(process.env.TEST_GIT_STATUS||"").replace(/\\n/g,"\\0"):(process.env.TEST_GIT_STATUS||""));
 else if(a[0]==="branch") process.stdout.write(process.env.TEST_BRANCH||"feat/test");
 else if(a[0]==="diff"&&a.includes("--cached")) process.stdout.write("src/app.ts\\n");
-else if(a[0]==="diff"&&a.includes("--name-only")) process.stdout.write((process.env.TEST_COMMITTED_PATHS||"").replace(/\\n/g,"\\0"));
+else if(a[0]==="log"&&a.includes("--name-only")) process.stdout.write((process.env.TEST_COMMITTED_PATHS||"").replace(/\\n/g,"\\0"));
 else if(a[0]==="rev-parse") process.stdout.write("abc123def456\\n");
 else if(a[0]==="config") { if(process.env.TEST_GIT_EMAIL) process.stdout.write(process.env.TEST_GIT_EMAIL+"\\n"); else process.exit(1); }
 `;
@@ -103,6 +103,31 @@ test("recovered commits receive the same sensitive-path checks as dirty files", 
   const f = await fixture("");
   await assert.rejects(runFixture(f, { classification:"partial", preservedBaseline:"a".repeat(40), findings:[] }, { TEST_COMMITTED_PATHS:"config/credentials.json\n" }), /refusing_sensitive_paths/);
   assert.equal(await readFile(join(f.state,"gh.log"),"utf8").catch(()=>""), "");
+});
+
+test("a clean merged branch cannot publish a file added and removed between recovered commits", async () => {
+  const f = await fixture("");
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],
+    { cwd: f.repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-b", "feat/recovery");
+  git("commit", "--allow-empty", "-m", "baseline");
+  const baseline = git("rev-parse", "HEAD");
+  git("switch", "-c", "work");
+  await writeFile(join(f.repo, ".env"), "EXAMPLE=fixture\n");
+  await writeFile(join(f.repo, "demo.key"), "test only\n");
+  git("add", ".env", "demo.key");
+  git("commit", "-m", "add temporary file");
+  git("rm", "demo.key");
+  git("mv", ".env", "example.txt");
+  git("commit", "-m", "rename temporary file");
+  git("switch", "feat/recovery");
+  git("merge", "--no-ff", "-m", "recover work", "work");
+  assert.equal(git("diff", "--name-only", baseline), "example.txt");
+  assert.equal(git("status", "--porcelain"), "");
+  await writeFile(join(f.bin, "git"), '#!/bin/sh\nPATH="$FIXTURE_PATH" exec git "$@"\n');
+  await assert.rejects(runFixture(f, { classification: "partial", preservedBaseline: baseline, findings: [] },
+    { FIXTURE_PATH: process.env.PATH, GH_TOKEN: "" }), /refusing_sensitive_paths:\.env,demo\.key/);
+  assert.equal(await readFile(join(f.state, "gh.log"), "utf8").catch(() => ""), "");
 });
 
 const followUp = {

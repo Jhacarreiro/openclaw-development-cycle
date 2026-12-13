@@ -1,13 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
-import { projectPathCandidates } from "../core/ids.js";
-
-function timestampFromId(name: string): number {
-  const timestamp = name.match(/-(\d{14,17})(?:-[a-z0-9]+)?$/i)?.[1];
-  if (!timestamp) return Number.NaN;
-  return Date.parse(`${timestamp.slice(0, 4)}-${timestamp.slice(4, 6)}-${timestamp.slice(6, 8)}T${timestamp.slice(8, 10)}:${timestamp.slice(10, 12)}:${timestamp.slice(12, 14)}.${timestamp.slice(14).padEnd(3, "0")}Z`);
-}
+import { cleanId } from "../core/ids.js";
 
 async function recordedCreationTime(statusPath: string): Promise<number> {
   // Do not follow a replaced status symlink or block on a substituted FIFO.
@@ -50,29 +44,17 @@ export async function latestRunDir(runsRoot: string, project: string): Promise<s
     return info;
   };
 
-  const entries: Array<{ dir: string; name: string; created: number }> = [];
-  for (const dirName of projectPathCandidates(project)) {
-    const base = join(runsRoot, dirName);
-    if (!(await containedDir(base))) continue;
-    const children = await readdir(base, { withFileTypes: true }).catch(() => []);
-    for (const child of children) {
-      if (!child.isDirectory() || !child.name || child.name === "." || child.name === ".." || child.name === ".git") continue;
-      const dir = join(base, child.name);
-      const info = await containedDir(dir);
-      if (!info) continue;
-      const statusPath = join(dir, "status.json");
-      const statusInfo = await lstat(statusPath).catch(() => null);
-      if (!statusInfo?.isFile() || statusInfo.isSymbolicLink()) continue;
-
-      const recorded = await recordedCreationTime(statusPath);
-      const named = timestampFromId(child.name);
-      // createdAt survives reconciles and supports caller-supplied IDs. Legacy
-      // runs retain their ID time; filesystem times are the last resort only.
-      const created = Number.isFinite(recorded) ? recorded : Number.isFinite(named) ? named
-        : info.birthtimeMs > 0 ? info.birthtimeMs : info.mtimeMs;
-      entries.push({ dir, name: child.name, created });
-    }
+  const base = join(runsRoot, cleanId(project));
+  if (!(await containedDir(base))) return "";
+  const entries: Array<{ dir: string; created: number }> = [];
+  const children = await readdir(base, { withFileTypes: true }).catch(() => []);
+  for (const child of children) {
+    if (!child.isDirectory() || child.name === ".git") continue;
+    const dir = join(base, child.name);
+    if (!(await containedDir(dir))) continue;
+    const created = await recordedCreationTime(join(dir, "status.json"));
+    if (Number.isFinite(created)) entries.push({ dir, created });
   }
-  entries.sort((a, b) => a.created - b.created || a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir));
+  entries.sort((a, b) => a.created - b.created || a.dir.localeCompare(b.dir));
   return entries.at(-1)?.dir || "";
 }

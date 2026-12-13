@@ -153,16 +153,12 @@ The dedicated `review_infrastructure_failed` recovery remains deliberately narro
 
 Successful mechanical validation records the attempt ID, implementation root, HEAD and a fingerprint of the index, tracked diff and untracked contents. Final GO and successful publication recheck existing evidence. Resumed review-infrastructure failures require this evidence; manual review flows that have never run mechanical validation retain their existing contract. Council completion alone does not mean acceptance: negative verdicts take precedence over pass phrases, unknown verdicts fail closed, and a STOP does not launch automatic corrections. Requested delivery classification can downgrade acceptance but cannot promote a failed phase to success.
 
-There are no legacy Octopus action or phase aliases in the public contract.
-
 Revalidation clears the earlier council verdict. Each council invocation searches only its own new output directory, so an empty or failed invocation cannot consume artifacts from a previous review.
 
 ## Process supervision
 
 Default status lookup and the run driver select the latest registered run by its
-persisted `createdAt`, including caller-supplied IDs. Legacy runs without usable
-creation metadata fall back to an embedded ID timestamp, then directory creation
-time (modification time only where creation time is unavailable). Reconciliation
+persisted `createdAt`, including caller-supplied IDs. Only runs with a valid creation timestamp participate. Reconciliation
 and log updates do not make an old timestamped run supersede a newer registered
 continuation. Project/run/status symlinks remain excluded from selection.
 

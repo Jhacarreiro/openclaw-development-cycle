@@ -30,9 +30,6 @@ test("plugin registers the generic tool and dispatches request_plan", async (t) 
   for (const action of ["start_implementation", "stop_implementation", "record_delivery", "start_corrections"]) {
     assert.match(serialized, new RegExp(action));
   }
-  for (const legacy of ["handoff_to_octopus", "stop_octopus", "record_octopus_delivery", "send_corrections_to_octopus"]) {
-    assert.doesNotMatch(serialized, new RegExp(legacy));
-  }
 
   const result = await registered.execute(
     "smoke-call",

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createRunDriver, projectsWithRuns, runToDrive } from "../dist/cycle/run-driver.js";
+import { latestRunDir } from "../dist/cycle/run-selection.js";
 import { shouldAutoContinuePartialDelivery } from "../dist/cycle/follow-up.js";
 
 const hour = 3600 * 1000;
@@ -42,15 +43,11 @@ test("the run driver reconciles only each project's latest run while it is open 
   };
   for (const [path, status] of Object.entries(runs)) {
     await mkdir(join(runsRoot, path), { recursive: true });
-    await writeFile(join(runsRoot, path, "status.json"), JSON.stringify(status));
+    await writeFile(join(runsRoot, path, "status.json"), JSON.stringify({ createdAt: status.updatedAt, ...status }));
   }
-  const latestRunDir = async (project) => {
-    const ids = Object.keys(runs).filter((path) => path.startsWith(`${project}/`)).sort();
-    return ids.length ? join(runsRoot, ids.at(-1)) : "";
-  };
   const driven = [];
   for (const project of (await projectsWithRuns(runsRoot)).sort()) {
-    const run = await runToDrive(project, latestRunDir, 24 * hour, now);
+    const run = await runToDrive(project, p => latestRunDir(runsRoot, p), 24 * hour, now);
     if (run) driven.push({ project: run.project, runId: run.runId });
   }
   assert.deepEqual(driven, [

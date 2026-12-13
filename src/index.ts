@@ -186,12 +186,11 @@ async function maybeAutoRecoverImplementationFailure(dir: string, status: any, p
   return { attempted: true, classification, pristineState, recoveryEvent, relaunch, status: nextStatus || marked };
 }
 
-// Run tracking fields exist only on runs created with them, so older runs never get partial counts.
 function countedOnce(status: any, field: "interventionAnswerCount" | "correctionRoundCount") {
-  return Number.isSafeInteger(status?.[field]) ? { [field]: status[field] + 1 } : {};
+  return { [field]: status[field] + 1 };
 }
 function firstLaunch(status: any) {
-  return status?.createdAt && !status?.startedAt ? { startedAt: new Date().toISOString() } : {};
+  return !status?.startedAt ? { startedAt: new Date().toISOString() } : {};
 }
 
 async function latestRunDir(project: string) {

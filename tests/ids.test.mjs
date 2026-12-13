@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { join, relative } from "node:path";
 import test from "node:test";
-import { cleanId, idPathCandidates, isCanonicalId, legacyCleanId, newRunId, projectPathCandidates } from "../dist/core/ids.js";
+import { cleanId, isCanonicalId, newRunId } from "../dist/core/ids.js";
 
 const ALPHA_BETA_RAW = "  alpha / beta  ";
 const ALPHA_BETA_DIGEST = createHash("sha256").update(ALPHA_BETA_RAW).digest("hex");
@@ -33,8 +33,6 @@ test("cleanId disambiguates colliding sanitized inputs", () => {
 test("cleanId distinguishes the eight-hex digest collision class", () => {
   const a = "+=@ !foo";
   const b = "foo#@!= ";
-  assert.equal(legacyCleanId(a), "foo");
-  assert.equal(legacyCleanId(b), "foo");
   assert.equal(createHash("sha256").update(a).digest("hex").slice(0, 8), "01df1767");
   assert.equal(createHash("sha256").update(b).digest("hex").slice(0, 8), "01df1767");
   assert.notEqual(cleanId(a), cleanId(b));
@@ -53,12 +51,6 @@ test("cleanId does not emit path traversal tokens", () => {
   const dir = join(root, "runs", cleanId(".."), cleanId("rid"));
   const rel = relative(join(root, "runs"), dir);
   assert.ok(rel && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("/"));
-});
-
-test("idPathCandidates preserve the pre-digest sanitized name", () => {
-  assert.deepEqual(idPathCandidates("alpha"), ["alpha"]);
-  assert.deepEqual(idPathCandidates("Project / One"), [cleanId("Project / One"), "Project-One"]);
-  assert.deepEqual(idPathCandidates(".."), ["run"]);
 });
 
 test("newRunId is deterministic with an injected clock", () => {
@@ -92,15 +84,6 @@ test("cleanId treats digest-shaped canonical identifiers as opaque handles", () 
   const lookalike = "foo-" + createHash("sha256").update("foo ").digest("hex");
   assert.notEqual(cleanId(lookalike), canonical);
   assert.equal(cleanId(lookalike), lookalike);
-});
-
-test("digest-shaped legacy aliases are excluded from generic path candidates", () => {
-  const canonical = cleanId("foo ");
-  const distinctRaw = canonical + " ";
-  assert.deepEqual(idPathCandidates(canonical), [canonical]);
-  assert.deepEqual(projectPathCandidates(canonical), [canonical]);
-  assert.deepEqual(idPathCandidates(distinctRaw), [cleanId(distinctRaw)]);
-  assert.notEqual(cleanId(distinctRaw), canonical);
 });
 
 test("newRunId keeps reused canonical project IDs stable", () => {

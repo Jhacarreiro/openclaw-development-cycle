@@ -256,8 +256,7 @@ Reply to main; the run will resume after answer_intervention.`);
                   : {}),
             };
       const observerFinalization = await finalizeObserverSessions(dir, status, "failed");
-      // Incomplete findings can be the only verification signal on older
-      // manifests. Preserve them across stop, recovery and delivery retries.
+      // Keep incomplete verification across stops and delivery retries.
       return await cycleStatus(dir, { ...patch, observerFinalization,
         ...(reviewNonConvergence?.reviewVerification === "incomplete" ? { reviewNonConvergence } : {}) });
     }

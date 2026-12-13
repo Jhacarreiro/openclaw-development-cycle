@@ -11,17 +11,19 @@ The format is based on Keep a Changelog and the project follows Semantic Version
 - Run-end command: `DEVELOPMENT_CYCLE_RUN_END_COMMAND` (with `DEVELOPMENT_CYCLE_RUN_END_ARGS_JSON` and `DEVELOPMENT_CYCLE_RUN_END_TIMEOUT_SECONDS`, default 300) runs once, in the background, when a run closes, with the run directory as its last argument; it is recorded as pending in `run_end_command.json` first and run again at gateway start if a restart interrupted it. Off by default.
 - Run driver: a plugin service reconciles each project's latest open run when the gateway starts and every `DEVELOPMENT_CYCLE_RUN_DRIVER_INTERVAL_SECONDS` (default 120), so a restart or a missed event no longer leaves a run stopped. Unless `DEVELOPMENT_CYCLE_RUN_DRIVER_AUTO_FINAL_STEPS=false`, it also runs final validation and council review and, with the new `reconcile` option `autoFinalizeDelivery`, delivers a council-validated run. Runs that rest on a person, are closed, or have been idle longer than `DEVELOPMENT_CYCLE_RUN_DRIVER_MAX_IDLE_HOURS` (default 24) are left alone; turn it off with `DEVELOPMENT_CYCLE_RUN_DRIVER_ENABLED=false`.
 - `start_followup`: when a review does not converge, `reconcile` starts a follow-up run from the issues the partial delivery opened that are still open. It runs on the delivered checkout and pushes to the same PR branch (fast-forward only), so the PR accumulates the work; a successful follow-up retitles the PR and closes the issues when it merges. Bounded by `DEVELOPMENT_CYCLE_FOLLOWUP_MAX_GENERATIONS` (default 2); turn the automatic start off with `DEVELOPMENT_CYCLE_FOLLOWUP_AUTO_START=false`.
-- Run tracking for new runs: `status.json` records `createdAt`, `startedAt` (first implementation launch), `closedAt`, `interventionAnswerCount` and `correctionRoundCount`, and the run reader reports them. Runs created earlier keep these fields absent instead of receiving partial values.
+- Run tracking: `status.json` records `createdAt`, `startedAt` (first implementation launch), `closedAt`, `interventionAnswerCount` and `correctionRoundCount`, and the run reader reports them.
 - `docs/reliability-baseline.md`: a proposed criterion and per-run record for measuring whether linear cycles reach a recorded decision on a meaningful real task chosen by the user, with acceptance checks defined before the runs and sanitized public evidence.
 
 ### Changed
+
+- Runs use one canonical project and run ID, a recorded creation date and a single phase notification file. Start a fresh run for work created under previous formats.
 
 - Octopus implementation launches stop after 3 review/correction rounds instead of Octopus's default 10 (`DEVELOPMENT_CYCLE_OCTOPUS_CORRECTION_ROUNDS`).
 
 ### Fixed
 
 - Latest-run selection orders caller-supplied and generated IDs by persisted
-  creation time, with legacy timestamp fallback. A previously stopped run no
+  creation time. A previously stopped run no
   longer hides a newer manually named continuation, and stopped runs are not
   repeatedly reconciled by the automatic driver.
 
@@ -67,7 +69,7 @@ The format is based on Keep a Changelog and the project follows Semantic Version
 
 ### Changed
 
-- Phase-notification dedupe state and audit events are now written to `phase_notification_state.json` and `phase_notification_events.jsonl` (event types `development_cycle.phase_notification` and `development_cycle.phase_notification_delivery`), replacing channel-specific legacy names. Runs started before the rename still read their last signature from the legacy state file, so an upgrade does not repeat a phase notification.
+- Phase-notification dedupe state and audit events are now written to `phase_notification_state.json` and `phase_notification_events.jsonl` (event types `development_cycle.phase_notification` and `development_cycle.phase_notification_delivery`).
 - The coordinator is split into factory modules under `src/cycle/`; `src/index.ts` keeps tool registration, the parameter schema and the action dispatcher.
 - README: the research proposal moved below the operational sections and the Octopus contextual-read notes moved into the Octopus adapter section.
 - The coordinator is checked by TypeScript without `@ts-nocheck`; tool arguments derive from the public schema and builds reject unused locals and parameters.

@@ -67,6 +67,12 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     });
   }
 
+  async function preservedDeliveryBase(status: any) {
+    const delivery = status.repositoryDelivery;
+    return delivery.baseBranch || delivery.pullRequest.baseRefName || status.followUp?.baseBranch
+      || originalDeliveryBase(deps, status.project, status.followUp?.rootRunId || status.runId, delivery);
+  }
+
   // A refresh can only release a continuation hold. It never certifies the
   // product or authorizes a new implementation.
   async function recheckVerification(dir: string, status: any) {
@@ -87,10 +93,10 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     }
     const live = await readRepositoryFollowUps(dir, status.outputPath, [], delivery.pullRequest.number);
     const pr = live?.pullRequest;
-    const deliveredBase = delivery.baseBranch || delivery.pullRequest.baseRefName;
-    if (!live?.ok || pr?.state !== "OPEN" || pr.number !== delivery.pullRequest.number ||
+    const deliveredBase = await preservedDeliveryBase(status);
+    if (!deliveredBase || !live?.ok || pr?.state !== "OPEN" || pr.number !== delivery.pullRequest.number ||
         pr.url !== delivery.pullRequest.url || pr.headRefName !== delivery.branch ||
-        (deliveredBase && pr.baseRefName !== deliveredBase) || pr.isCrossRepository === true || pr.headRefOid !== current.head) {
+        pr.baseRefName !== deliveredBase || pr.isCrossRepository === true || pr.headRefOid !== current.head) {
       return { ok: false, error: "verification_recheck_pull_request_changed" };
     }
     // Draft issues were necessarily generic while the verifier was pending.
@@ -130,12 +136,18 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       return { ok: false, error: "octopus_output_path_changed", previousOutputPath, revalidatedOutputPath: outputHandoff.outputPath };
     }
 
-    const previousDelivery = status.phase === "closed_partial" ? status.repositoryDelivery : null;
+    let previousDelivery = status.phase === "closed_partial" ? status.repositoryDelivery : null;
     if (previousDelivery && !previousDelivery.localOnly && (!previousDelivery.ok || !previousDelivery.branch ||
         !previousDelivery.pullRequest?.number || !previousDelivery.pullRequest.url || !previousDelivery.commit)) {
       return { ok: false, error: "review_resume_delivery_identity_missing" };
     }
     if (status.followUpRunId) return { ok: false, error: "followup_already_started" };
+    if (previousDelivery && !previousDelivery.localOnly) {
+      // Preserve the original request's base before clearing repositoryDelivery.
+      const baseBranch = await preservedDeliveryBase(status);
+      if (!baseBranch) return { ok: false, error: "followup_original_base_unavailable" };
+      previousDelivery = { ...previousDelivery, baseBranch };
+    }
     const recoveredAt = new Date().toISOString();
     const recoveryPath = join(dir, "review_infrastructure_recovery.json");
     const recovery = {

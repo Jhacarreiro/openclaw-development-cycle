@@ -341,6 +341,13 @@ test("recheck requires a complete verifier document bound to the preserved attem
   await useDraftAdapter(ctx, "OPEN", "", "changed-base");
   assert.equal((await invoke()).error, "verification_recheck_pull_request_changed");
   await useDraftAdapter(ctx);
+  // A pre-upgrade publisher saved the requested base only in the initial request.
+  const legacy = structuredClone(partial.status);
+  delete legacy.repositoryDelivery.pullRequest.baseRefName;
+  await writeFile(join(ctx.launched.dir, "status.json"), JSON.stringify(legacy));
+  await useDraftAdapter(ctx, "OPEN", "", "changed-base");
+  assert.equal((await invoke()).error, "verification_recheck_pull_request_changed");
+  await useDraftAdapter(ctx);
   const restored = await invoke();
   assert.equal(restored.ok,true,JSON.stringify(restored));
   assert.equal(restored.status.phase,"closed_partial");
@@ -376,8 +383,10 @@ test("recheck requires a complete verifier document bound to the preserved attem
 });
 
 test("resuming a published review failure validates and completes the same draft by default", async t => {
-  const ctx = await setup(t,"draft-resume");
-  await useDraftAdapter(ctx);
+  const ctx = await setup(t,"draft-resume", process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN);
+  // Exercise an older delivery adapter that omitted the PR base.
+  ctx.params.repositoryBaseBranch = "release";
+  await useDraftAdapter(ctx, "OPEN", "", null);
   await preservedAttempt(ctx);
   const session = JSON.parse(await readFile(ctx.launched.directImplementationStatus,"utf8"));
   await writeFile(session.stdoutPath,"Contextual code review\nNo changes found to review\nThis is NOT a clean review\n");
@@ -386,9 +395,12 @@ test("resuming a published review failure validates and completes the same draft
   assert.equal(partial.status.phase,"closed_partial");
   assert.equal(partial.status.repositoryDelivery.classification,"partial");
   const invoke = async (action,extra={}) => detailsOf(await ctx.tool.execute(action,{ action, ...ctx.params, ...extra }));
+  delete ctx.params.repositoryBaseBranch;
+  await useDraftAdapter(ctx, "OPEN", "", "release");
   const resumed = await invoke("resume_finalization");
   assert.equal(resumed.ok,true,JSON.stringify(resumed));
   assert.equal(resumed.status.resumedDelivery.pullRequest.number,7);
+  assert.equal(resumed.status.resumedDelivery.baseBranch, "release");
   assert.equal((await invoke("request_final_validation")).error,"mechanical_validation_required");
   assert.equal((await invoke("run_final_validation")).ok,true);
   assert.equal((await invoke("request_final_validation")).ok,true);
@@ -397,6 +409,7 @@ test("resuming a published review failure validates and completes the same draft
   const request = JSON.parse(await readFile(ctx.deliveryMarker,"utf8"));
   assert.equal(request.classification,"success");
   assert.equal(request.targetPullRequest.number,7);
+  assert.equal(request.baseBranch, "release");
   assert.equal(request.targetCommit,partial.status.repositoryDelivery.commit);
   assert.equal(request.targetBranch,partial.status.repositoryDelivery.branch);
   assert.deepEqual(request.closesIssues,[11]);

@@ -50,6 +50,11 @@ assume that the interrupted run implemented the whole original plan.
 The GitHub runner looks up the original PR by number and checks its URL,
 head branch, base branch, repository and commit before pushing. It checks
 again before updating the PR. A renamed or reused branch stops delivery.
+For an older draft with no recorded base in the PR result, recovery reads
+the initial publication request for that PR. A change to the default branch
+does not redirect a continuation. If the original target is unavailable,
+restore the matching delivery record before continuing.
+
 Both explicit and automatic continuations stay blocked while independent
 verification is incomplete. A pending verifier, an incomplete findings
 document or an unverified finding takes precedence over a missing or

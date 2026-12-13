@@ -27,6 +27,8 @@ The draft links the remaining work through issues:
   recording mechanical validation, and completing independent review as needed.
 - An incomplete verifier result is unfinished validation. Its candidates are not
   published as confirmed product defects.
+- An interrupted command runner without a native report gets one task to
+  finish and validate the approved work. Its runner logs remain private.
 - The publisher records issue identities after each successful creation. A later
   operation can fail without the next publication duplicating those issues.
 

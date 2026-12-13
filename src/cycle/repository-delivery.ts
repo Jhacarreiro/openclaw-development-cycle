@@ -160,7 +160,7 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
     return { ok: true, phase: next.phase, recoveryPath, outputHandoff, status: next };
   }
 
-  function repositoryFindings(status: any) {
+  function repositoryFindings(status: any, sourcePhase: string) {
     const residue = status?.outputRecovery?.reviewVerification !== "incomplete" && status?.reviewNonConvergence?.ok && Array.isArray(status.reviewNonConvergence.remaining) ? status.reviewNonConvergence.remaining : null;
     // When corrections did not converge, the council findings were their input and the review's residue is what is
     // left of them, so only the residue becomes issues.
@@ -191,6 +191,12 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       const text = String(value || "").trim().replace(/\s+/g, " ");
       if (!text || out.includes(text)) continue;
       out.push(text);
+    }
+    // A command adapter can leave a branch with no native review report.
+    // The real publisher creates issues only for tasks it actually receives.
+    if (!out.length && status.implementationAdapter === "command" &&
+        ["implementation_failed", "corrections_failed", "stopped"].includes(sourcePhase)) {
+      out.push("Finish the remaining approved work on the preserved branch and rerun its validation checks.");
     }
     return out;
   }
@@ -252,7 +258,7 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       autoMerge: operation !== "status" && classification === "success" && repositoryDeliveryConfig.autoMergeSuccessful && status?.pendingDecision?.status !== "pending",
       pendingDecisions: status?.pendingDecision?.status === "pending"
         ? [{ id: String(status.pendingDecision.id), question: String(status.pendingDecision.question), options: status.pendingDecision.options || [] }] : [],
-      findings: repositoryFindings(status),
+      findings: repositoryFindings(status, classificationPhase),
       ...(target?.branch ? {
         targetBranch: String(target.branch),
         targetPullRequest: target.pullRequest,

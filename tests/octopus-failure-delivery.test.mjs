@@ -278,6 +278,20 @@ process.stdout.write(JSON.stringify({ok:true, commit, branch, pullRequest, issue
 `);
 }
 
+test("an interrupted command session requests a real continuation issue without publishing runner output", async t => {
+  const ctx = await setup(t, "command-task", process.env.DEVELOPMENT_CYCLE_TEST_UPGRADED_PLUGIN, "command");
+  await useDraftAdapter(ctx);
+  await writeFile(join(ctx.checkout, "partial.txt"), "preserve this work\n");
+  await forceNonZero(ctx.launched);
+  const partial = await reconcile(ctx);
+  assert.equal(partial.status.phase, "closed_partial");
+  const request = JSON.parse(await readFile(ctx.deliveryMarker, "utf8"));
+  assert.deepEqual(request.findings, ["Finish the remaining approved work on the preserved branch and rerun its validation checks."]);
+  assert.equal(request.draft, true);
+  assert.equal(request.autoMerge, false);
+  assert.equal(await git(ctx.checkout, "show", "HEAD:partial.txt"), "preserve this work");
+});
+
 const completedReport = {
   verification_status: "complete",
   findings: [
@@ -446,6 +460,8 @@ if (process.env.DEVELOPMENT_CYCLE_TEST_STABLE_PLUGIN) {
     const request = JSON.parse(await readFile(ctx.deliveryMarker, "utf8"));
     assert.equal(request.draft, true);
     assert.equal(request.autoMerge, false);
+    assert.equal(request.findings.length, 1);
+    assert.match(request.findings[0], /preserved branch.*validation checks/);
     const followup = await invoke("start_followup", { project: ctx.project, fromRunId: ctx.runId });
     assert.equal(followup.ok, true, followup.error);
     assert.equal(followup.implementationAdapter, "command");

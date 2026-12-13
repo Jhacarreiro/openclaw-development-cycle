@@ -147,6 +147,7 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       if (validationError) return { ok: false, classification, error: validationError };
     }
     const resultPath = join(dir, "repository_delivery.json");
+    const target = status?.followUp;
     const request = {
       schemaVersion: 1,
       operation,
@@ -158,15 +159,20 @@ export function createRepositoryDelivery(deps: RepositoryDeliveryDeps) {
       sourcePhase,
       acceptedSourcePhase: classificationPhase,
       classification,
-      baseBranch: String(params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch || "main"),
+      draft: classification === "partial",
+      preservedBaseline: status?.implementationAdapter === "command" ? status.commandBaseline || null
+        : status?.implementationOutputHandoff?.sourceCommit || null,
+      baseBranch: String(target?.baseBranch || params.repositoryBaseBranch || repositoryDeliveryConfig.baseBranch || "main"),
       // A decision the implementation left for a person keeps the PR open for them to merge after answering.
       autoMerge: operation !== "status" && classification === "success" && repositoryDeliveryConfig.autoMergeSuccessful && status?.pendingDecision?.status !== "pending",
       pendingDecisions: status?.pendingDecision?.status === "pending"
         ? [{ id: String(status.pendingDecision.id), question: String(status.pendingDecision.question), options: status.pendingDecision.options || [] }] : [],
       findings: repositoryFindings(status),
-      ...(status?.followUp?.branch ? {
-        targetBranch: String(status.followUp.branch),
-        closesIssues: (status.followUp.issues || []).map((issue: any) => Number(issue?.number)).filter((n: number) => Number.isInteger(n) && n > 0),
+      ...(target?.branch ? {
+        targetBranch: String(target.branch),
+        targetPullRequest: target.pullRequest,
+        targetCommit: target.commit,
+        closesIssues: (target.issues || []).map((issue: any) => Number(issue?.number)).filter((n: number) => Number.isInteger(n) && n > 0),
       } : {}),
       existingDelivery: status?.repositoryDelivery || null,
       createdAt: new Date().toISOString(),

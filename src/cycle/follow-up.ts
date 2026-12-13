@@ -110,11 +110,20 @@ export function createFollowUp(deps: FollowUpDeps) {
     const clean = await execGit(["status", "--porcelain"], projectRoot);
     if (!head.ok || !clean.ok) return { ok: false as const, error: "followup_delivered_checkout_unreadable" };
     if (clean.stdout.trim()) return { ok: false as const, error: "followup_delivered_checkout_dirty" };
+    if (delivery.commit && head.stdout.trim() !== delivery.commit) {
+      return { ok: false as const, error: "followup_delivered_checkout_moved" };
+    }
 
     const state = await readRepositoryFollowUps(newDir, projectRoot, issueNumbers, pullRequestNumber);
     if (!state?.ok) return { ok: false as const, error: "followup_issue_lookup_failed", detail: state?.error || null };
     const pullRequest = state.pullRequest || {};
     if (pullRequest.state !== "OPEN") return { ok: false as const, error: "followup_pull_request_not_open", pullRequest };
+    const deliveredBase = delivery.baseBranch || delivery.pullRequest.baseRefName;
+    if (pullRequest.number !== pullRequestNumber || pullRequest.headRefName !== branch
+      || (deliveredBase && pullRequest.baseRefName !== deliveredBase)
+      || pullRequest.isCrossRepository === true || (delivery.pullRequest.url && pullRequest.url !== delivery.pullRequest.url)) {
+      return { ok: false as const, error: "followup_pull_request_mismatch", pullRequest };
+    }
     if (String(pullRequest.headRefOid || "") !== head.stdout.trim()) {
       return { ok: false as const, error: "followup_pull_request_moved", expected: head.stdout.trim(), actual: pullRequest.headRefOid || null };
     }
@@ -143,6 +152,7 @@ export function createFollowUp(deps: FollowUpDeps) {
         rootRunId: String(source?.followUp?.rootRunId || sourceRunId),
         generation,
         branch,
+        ...(pullRequest.baseRefName ? { baseBranch: String(pullRequest.baseRefName) } : {}),
         commit: head.stdout.trim(),
         pullRequest: { number: pullRequestNumber, url: String(pullRequest.url || "") },
         issues: issues.map((issue: any) => ({ number: issue.number, title: issue.title, url: issue.url })),

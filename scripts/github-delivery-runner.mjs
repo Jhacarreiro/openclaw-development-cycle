@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 const requestPath = process.argv[2];
@@ -62,13 +63,14 @@ if (req.operation === "status") {
   const prRef = existing?.pullRequest?.number || existing?.pullRequest?.url || existing?.pullRequest || null;
   if (!prRef) throw new Error("repository_delivery_status_missing_pull_request");
   const repository = run("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
-  const pullRequest = JSON.parse(run("gh", ["pr", "view", String(prRef), "--json", "number,url,state,mergedAt"]));
+  const pullRequest = JSON.parse(run("gh", ["pr", "view", String(prRef), "--json", "number,url,state,mergedAt,isDraft"]));
   const merged = pullRequest.state === "MERGED" || Boolean(pullRequest.mergedAt);
   process.stdout.write(JSON.stringify({
     ok: true,
     operation: "status",
     repository,
     branch: existing.branch || null,
+    baseBranch: existing.baseBranch || existing.pullRequest?.baseRefName || null,
     commit: existing.commit || null,
     pullRequest,
     issues: existing.issues || [],
@@ -86,7 +88,7 @@ if (req.operation === "issues") {
     if (!Number.isInteger(number) || number <= 0) continue;
     issues.push(JSON.parse(run("gh", ["issue", "view", String(number), "--json", "number,title,body,state,url"])));
   }
-  const pullRequest = req.pullRequest ? JSON.parse(run("gh", ["pr", "view", String(req.pullRequest), "--json", "number,url,state,headRefName,headRefOid"])) : null;
+  const pullRequest = req.pullRequest ? JSON.parse(run("gh", ["pr", "view", String(req.pullRequest), "--json", "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository"])) : null;
   process.stdout.write(JSON.stringify({ ok: true, operation: "issues", issues, pullRequest }));
   process.exit(0);
 }
@@ -120,8 +122,11 @@ const isSensitivePath = (path) => {
   if (/\.(?:pem|key|p12|pfx|keystore)$/i.test(name)) return true;
   return /secret|credential|token|auth/i.test(name) && !SOURCE_CODE.test(name);
 };
-const forbidden = paths.filter(isSensitivePath);
-if (forbidden.length) throw new Error(`refusing_sensitive_paths:${forbidden.slice(0, 10).join(",")}`);
+function checkPaths(names) {
+  const forbidden = [...new Set(names.filter(isSensitivePath))];
+  if (forbidden.length) throw new Error(`refusing_sensitive_paths:${forbidden.slice(0, 10).join(",")}`);
+}
+checkPaths(paths);
 
 run("git", ["diff", "--check"]);
 const branch = run("git", ["branch", "--show-current"]);
@@ -133,6 +138,7 @@ if (porcelain) {
   run("git", ["add", "-A"]);
   const staged = run("git", ["diff", "--cached", "--name-only"]);
   if (staged) {
+    process.stderr.write(`${run("git", ["diff", "--cached", "--stat"])}\nStaged files: ${staged.split("\n").length}\n`);
     run("git", [...commitIdentityArgs(), "commit", "-m", `development-cycle: ${req.classification} delivery for ${req.project} ${req.runId}`]);
   }
 }
@@ -142,20 +148,66 @@ const commit = run("git", ["rev-parse", "HEAD"]);
 // instead of dropping commits if the branch moved since.
 const targetBranch = safe(req.targetBranch);
 const prBranch = targetBranch || branch;
+const target = req.targetPullRequest;
+if (targetBranch) {
+  if (!Number.isSafeInteger(target?.number) || target.number < 1 || !target.url
+    || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(req.targetCommit)) throw new Error("followup_target_missing");
+  run("git", ["merge-base", "--is-ancestor", req.targetCommit, commit]);
+}
+// A net diff would miss files removed or renamed in a later commit.
+// Inspect every commit about to be published, including merged histories.
+const baseline = req.preservedBaseline || (targetBranch && req.targetCommit);
+if (baseline) {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseline)) throw new Error("invalid_preserved_baseline");
+  run("git", ["merge-base", "--is-ancestor", baseline, commit]);
+}
+// Releases before command baseline capture and unborn branches have no
+// snapshot. Include all commits not already tracked on the delivery remote.
+// With no origin refs this checks the full history, including root commits.
+const history = baseline ? [`${baseline}..${commit}`] : [commit, "--not", "--remotes=origin"];
+checkPaths(runRaw("git", ["log", "--root", "-m", "--full-history", "--no-renames",
+  "--format=", "--name-only", "-z", ...history, "--"]).split("\0").filter(Boolean));
 const findPullRequest = () => {
   try {
-    return JSON.parse(run("gh", ["pr", "view", prBranch, "--json", "number,url,state"]));
+    const ref = targetBranch ? String(target.number) : prBranch;
+    return JSON.parse(run("gh", ["pr", "view", ref, "--json", "number,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository"]));
   } catch {
     return null;
   }
 };
+function checkFollowUp(pr, pushed = false) {
+  if (!targetBranch) return;
+  if (pr?.state !== "OPEN") throw new Error(`followup_pull_request_not_open:${prBranch}`);
+  if (pr.number !== target.number || pr.url !== target.url || pr.headRefName !== targetBranch
+    || pr.baseRefName !== req.baseBranch || pr.isCrossRepository !== false) {
+    throw new Error("followup_pull_request_mismatch");
+  }
+  // A retry after a successful push can see our own commit already published.
+  if (pr.headRefOid !== commit && (pushed || pr.headRefOid !== req.targetCommit)) {
+    throw new Error("followup_pull_request_moved");
+  }
+}
+function holdPartial(pr) {
+  if (req.classification !== "partial" || pr?.state !== "OPEN") return;
+  const ref = String(pr.number);
+  if (!pr.isDraft) run("gh", ["pr", "ready", ref, "--undo"]);
+  const current = JSON.parse(run("gh", ["pr", "view", ref, "--json", "autoMergeRequest,isDraft"]));
+  if (current.isDraft !== true) throw new Error("partial_pull_request_not_draft");
+  pr.isDraft = true;
+  if (current.autoMergeRequest) run("gh", ["pr", "merge", ref, "--disable-auto"]);
+}
 // Check before pushing: commits pushed to a closed or merged PR's branch
 // would land outside any PR.
-if (targetBranch && findPullRequest()?.state !== "OPEN") throw new Error(`followup_pull_request_not_open:${prBranch}`);
+const beforePush = findPullRequest();
+checkFollowUp(beforePush);
+if (req.classification === "partial" && beforePush?.state === "MERGED") throw new Error(`partial_pull_request_already_merged:${prBranch}`);
+// An existing PR must already be held when the new commits become visible.
+holdPartial(beforePush);
 await pushWithGitHubToken(targetBranch ? `HEAD:refs/heads/${targetBranch}` : branch);
 
 const repository = run("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
 let pullRequest = findPullRequest();
+checkFollowUp(pullRequest, true);
 if (!pullRequest || pullRequest.state === "CLOSED") {
   const bodyDir = await mkdtemp(join(tmpdir(), "development-cycle-pr-body-"));
   const bodyPath = join(bodyDir, `development-cycle-${safe(req.runId)}-pr.md`);
@@ -165,7 +217,9 @@ if (!pullRequest || pullRequest.state === "CLOSED") {
       `Classification: ${req.classification}`,
       `Source phase: ${req.sourcePhase}`,
       "",
-      "This PR is the materialized output of the supervised development cycle.",
+      req.classification === "partial"
+        ? "This draft preserves partial work. The approved scope, validation and review remain to be checked through the residual issues. Continue from this branch; do not treat preservation as validation."
+        : "This PR is the materialized output of the supervised development cycle.",
     ].join("\n"));
     const url = run("gh", [
       "pr", "create",
@@ -173,26 +227,55 @@ if (!pullRequest || pullRequest.state === "CLOSED") {
       "--head", branch,
       "--title", `${req.project}: ${req.classification} delivery ${req.runId}`,
       "--body-file", bodyPath,
+      ...(req.classification === "partial" ? ["--draft"] : []),
     ]);
-    pullRequest = JSON.parse(run("gh", ["pr", "view", url, "--json", "number,url,state"]));
+    pullRequest = JSON.parse(run("gh", ["pr", "view", url, "--json", "number,url,state,isDraft"]));
   } finally {
     await rm(bodyDir, { recursive: true, force: true });
   }
 }
 
 const issues = [];
+// Keep each published issue durable even if a later GitHub operation fails.
+// The next attempt must not recreate an issue outside the list window.
+const progressPath = join(dirname(requestPath), "repository_delivery_progress.json");
+let previousProgress = null;
+try { previousProgress = JSON.parse(await readFile(progressPath, "utf8")); } catch {}
+const knownIssues = [
+  ...(req.existingDelivery?.issues || []),
+  ...(previousProgress?.runId === req.runId && previousProgress?.project === req.project
+    && previousProgress?.repository === repository && previousProgress?.branch === prBranch
+    && previousProgress?.pullRequest?.number === pullRequest.number ? previousProgress.issues || [] : []),
+];
+async function recordProgress() {
+  const dir = await mkdtemp(join(dirname(requestPath), ".delivery-progress-"));
+  try {
+    const path = join(dir, "progress.json");
+    const published = [...new Map([...knownIssues, ...issues].map((issue) => [issue.number, issue])).values()];
+    await writeFile(path, JSON.stringify({ project:req.project, runId:req.runId, repository, branch:prBranch, commit, pullRequest, issues:published }), { mode:0o600 });
+    await rename(path, progressPath);
+  } finally { await rm(dir, { recursive:true, force:true }); }
+}
 if (req.classification === "partial") {
+  if (beforePush?.number !== pullRequest.number) holdPartial(pullRequest);
   let existing = [];
   try {
-    existing = JSON.parse(run("gh", ["issue", "list", "--state", "all", "--limit", "100", "--json", "number,title,url"]));
+    // Generic validation tasks often have the same title on unrelated PRs.
+    existing = JSON.parse(run("gh", ["issue", "list", "--state", "open", "--limit", "100", "--json", "number,title,url,body"]))
+      .filter(item => String(item.body || "").split(/\r?\n/)[1] === `Related PR: ${pullRequest.url}`)
+      .map(({ number, title, url }) => ({ number, title, url }));
   } catch {}
+  existing.push(...knownIssues);
   for (const finding of req.findings || []) {
     const clean = safe(finding).replace(/^\[(?:critical|high|medium|low)\]\s*/i, "");
     if (!clean) continue;
-    const title = (`Follow-up: ${clean}`).slice(0, 120);
+    const fullTitle = `Follow-up: ${clean}`;
+    const title = fullTitle.length <= 120 ? fullTitle
+      : `${fullTitle.slice(0, 108)} [${createHash("sha256").update(clean).digest("hex").slice(0, 8)}]`;
     const exact = existing.find((item) => String(item.title || "").toLowerCase() === title.toLowerCase());
     if (exact) {
       issues.push(exact);
+      await recordProgress();
       continue;
     }
     const body = [
@@ -203,14 +286,22 @@ if (req.classification === "partial") {
       finding,
       "",
       "Acceptance criteria:",
-      "- Resolve the finding and add/update validation that prevents regression.",
+      "- Inspect the preserved branch against this task and the approved plan; retain completed work and finish only the remaining scope.",
+      "- Add or update meaningful validation where the behavior is not already covered.",
       "- Re-run the relevant development-cycle validation before closing.",
     ].join("\n");
-    const url = run("gh", ["issue", "create", "--title", title, "--body", body]);
+    const bodyDir = await mkdtemp(join(tmpdir(), "development-cycle-issue-body-"));
+    let url;
+    try {
+      const path = join(bodyDir, "issue.md");
+      await writeFile(path, body, { mode:0o600 });
+      url = run("gh", ["issue", "create", "--title", title, "--body-file", path]);
+    } finally { await rm(bodyDir, { recursive:true, force:true }); }
     const number = Number((url.match(/\/(\d+)$/) || [])[1] || 0);
     const issue = { number, url, title };
     issues.push(issue);
     existing.push(issue);
+    await recordProgress();
   }
   if (issues.length) {
     run("gh", [
@@ -218,6 +309,18 @@ if (req.classification === "partial") {
       "--body", `Residual follow-ups: ${issues.map((item) => `#${item.number}`).join(", ")}`,
     ]);
   }
+}
+
+if (req.classification === "success" && pullRequest?.isDraft) {
+  run("gh", ["pr", "ready", String(pullRequest.number)]);
+  // Persist the state after the transition, including when a caller disables
+  // automatic merge. The pre-transition response still describes a draft.
+  const ready = findPullRequest();
+  checkFollowUp(ready, true);
+  if (!ready || ready.number !== pullRequest.number || ready.headRefOid !== commit || ready.isDraft !== false) {
+    throw new Error("pull_request_readiness_not_confirmed");
+  }
+  pullRequest = ready;
 }
 
 // When a follow-up run succeeds, the PR now carries the whole delivery: give
@@ -264,7 +367,7 @@ if (pendingDecisions.length && pullRequest?.state === "OPEN") {
 let merged = pullRequest?.state === "MERGED";
 let mergeQueued = false;
 if (req.classification === "success" && req.autoMerge && !merged) {
-  run("gh", ["pr", "merge", String(pullRequest.number), "--squash", "--auto"]);
+  run("gh", ["pr", "merge", String(pullRequest.number), "--squash", "--auto", "--match-head-commit", commit]);
   mergeQueued = true;
   try {
     const after = JSON.parse(run("gh", ["pr", "view", String(pullRequest.number), "--json", "state,mergedAt"]));
@@ -276,6 +379,7 @@ process.stdout.write(JSON.stringify({
   ok: true,
   repository,
   branch: prBranch,
+  baseBranch: pullRequest.baseRefName || req.baseBranch || "main",
   commit,
   pullRequest,
   issues,

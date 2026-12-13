@@ -17,6 +17,8 @@ export interface FollowUpDeps {
 }
 
 export function shouldAutoContinuePartialDelivery(status: any) {
+  // There is no remote PR to continue after a local-only close.
+  if (status?.repositoryDelivery?.localOnly === true) return false;
   if (status?.failureHumanRequired === true || status?.pendingDecision?.status === "pending") return false;
   if (status?.outputRecovery?.reviewVerification === "incomplete" || status?.verificationRecheckedAt) return false;
   // A manual cancellation stays cancelled. An explicit start_followup can

@@ -13,6 +13,7 @@ test("partial continuation respects manual stops and unresolved infrastructure w
   assert.equal(shouldAutoContinuePartialDelivery(partial),true);
   for (const patch of [
     { failureSafeToAutoRetry:false }, { failureHumanRequired:true },
+    { repositoryDelivery: { localOnly: true } },
     { outputRecovery:{ ...partial.outputRecovery, sourcePhase:"stopped" } },
     { outputRecovery:{ ...partial.outputRecovery, reviewVerification:"incomplete" } },
     { pendingDecision:{ status:"pending" } },
@@ -31,6 +32,7 @@ test("the run driver reconciles only each project's latest run while it is open 
     "stale/stale-20261016120000000-cccccc": { phase: "implementation_launched", updatedAt: "2026-10-16T12:00:00Z" },
     "done/done-20261020100000000-dddddd": { phase: "closed_success", updatedAt: "2026-10-20T17:00:00Z" },
     "human/human-20261020100000000-eeeeee": { phase: "implementation_waiting_human", updatedAt: "2026-10-20T17:00:00Z" },
+    "local/local-20261020100000000-cccccc": { phase: "closed_partial", failureClass: "review_non_convergence", repositoryDelivery: { localOnly: true }, updatedAt: "2026-10-20T17:00:00Z" },
     "partial/partial-20261020100000000-ffffff": { phase: "closed_partial", failureClass: "review_non_convergence", updatedAt: "2026-10-20T17:00:00Z" },
     "continued/continued-20261020100000000-gggggg": { phase: "closed_partial", failureClass: "review_non_convergence", followUpRunId: "continued-x", updatedAt: "2026-10-20T17:00:00Z" },
     // A follow-up linked just before a restart, not yet launched.

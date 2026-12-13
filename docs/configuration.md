@@ -79,17 +79,42 @@ Repository delivery is opt-in and disabled by default. The core lifecycle writes
 | `DEVELOPMENT_CYCLE_RUN_DRIVER_INTERVAL_SECONDS` | `120` | Seconds between run driver passes, at most 86400. |
 | `DEVELOPMENT_CYCLE_RUN_DRIVER_MAX_IDLE_HOURS` | `24` | A run whose status has not changed for longer than this is left for an operator. |
 
-`finalize_delivery` classifies `final_validated` as `success`; recoverable terminal failure/correction phases as `partial`; and other explicitly requested outcomes as `invalid`. A partial delivery should publish the coherent work as a normal PR and create repository issues for residual findings. A successful delivery may queue auto-merge. While checks are pending, `reconcile` performs a read-only PR status check and promotes `delivery_published` to `merged` once the forge confirms the merge. Invalid output is recorded but not published. When repository delivery is disabled (the default), `finalize_delivery` performs no forge action and closes the cycle locally as `closed_success` or `closed_partial`, preserving an explicit terminal path without pretending anything was published.
+`finalize_delivery` classifies the outcome from the recorded phase.
+A successful outcome requires an accepted run. An explicit request for
+success cannot upgrade a failed attempt. Invalid output stays unpublished.
 
-The bundled `scripts/github-delivery-runner.mjs` is a GitHub adapter. It refuses direct publication from `main`/`master`, runs `git diff --check`, refuses changed paths that look like credentials/auth/tokens/secrets/`.env`, commits coherent changes, pushes the current branch, opens a normal PR, de-duplicates exact-title follow-up issues, and uses GitHub auto-merge for successful runs.
+| Outcome | Local delivery (default) | Bundled GitHub publisher |
+| --- | --- | --- |
+| Partial | `closed_partial` | Preserve eligible work in a draft PR and open issues for remaining findings. |
+| Success | `closed_success` | Publish for review or request automatic merge when policy allows it. |
 
-Example:
+For a published success, `reconcile` reads the PR status and changes
+`delivery_published` to `merged` once GitHub confirms the merge.
+
+### GitHub delivery
+
+The bundled `scripts/github-delivery-runner.mjs` requires Git, the GitHub CLI
+and an `origin` remote for the intended repository. Supply `GH_TOKEN` through
+the trusted runtime. Use a feature branch. The adapter refuses publication
+from `main` and `master`, runs `git diff --check` and checks file names in
+the working tree and the history selected for publication.
+
+Before updating an existing partial PR, the publisher confirms its draft
+state and disables any queued automatic merge. A failed or ambiguous PR
+lookup stops publication. Check GitHub access and the recorded PR, branch,
+base and commit before retrying. A successful continuation marks the same
+draft ready for review and links the issues it resolves for closure on merge.
+
+The example below enables publication and leaves merging to a reviewer.
+Set `DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_AUTO_MERGE_SUCCESSFUL` to
+`true` to request automatic merge for eligible successful deliveries.
+The follow-up setting controls whether to start another implementation.
 
 ```bash
 export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_ENABLED=true
 export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_COMMAND=node
 export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_ARGS_JSON='["/opt/openclaw-development-cycle/scripts/github-delivery-runner.mjs"]'
-export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_AUTO_MERGE_SUCCESSFUL=true
+export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_AUTO_MERGE_SUCCESSFUL=false
 export DEVELOPMENT_CYCLE_REPOSITORY_DELIVERY_BASE_BRANCH=main
 ```
 

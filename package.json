@@ -32,7 +32,7 @@
   },
   "devDependencies": {
     "openclaw": "2026.10.9",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "openclaw": {
     "extensions": [
